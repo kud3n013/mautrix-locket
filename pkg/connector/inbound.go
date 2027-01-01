@@ -25,11 +25,9 @@ func (lc *LocketClient) syncOnce(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
-	info, err := lc.GetChatInfo(ctx, portal)
-	if err != nil {
-		return err
-	}
-	if err = portal.CreateMatrixRoom(ctx, login, info); err != nil {
+	// Let bridgev2 request feed info only when it needs to create the room.
+	// Passing a partial ChatInfo without a member list triggers a second lookup.
+	if err = portal.CreateMatrixRoom(ctx, login, nil); err != nil {
 		return err
 	}
 	return lc.applyBatch(ctx, batch)
