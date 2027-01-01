@@ -10,6 +10,7 @@ import (
 	"os/signal"
 	"strings"
 	"syscall"
+	"time"
 
 	"go.mau.fi/mautrix-locket/pkg/locket"
 	"go.mau.fi/mautrix-locket/pkg/media"
@@ -131,7 +132,7 @@ func run(ctx context.Context, args []string) error {
 			fmt.Printf("%s %s %s %q\n", m.CreatedAt.UTC(), m.AuthorUID, m.ID, m.Caption)
 		}
 	case "watch-chat":
-		return api.WatchChat(ctx, func(m locket.ChatMessage) {
+		return api.WatchChat(ctx, time.Now(), func(m locket.ChatMessage) {
 			fmt.Printf("%s %s -> %s %q\n", m.Timestamp.UTC(), m.SenderUID, m.ReceiverUID, m.Body)
 		}, func(err error) { fmt.Fprintln(os.Stderr, err) })
 	case "send-dm":

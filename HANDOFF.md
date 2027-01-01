@@ -38,7 +38,7 @@ Reconcile `bridgev2` signature changes against the `mautrix/go` version in `go.m
 
 ## 5. Status
 
-Everything below is tested against local fakes only. **Nothing has been verified on a live Locket account.**
+Confirmed on a live account: login, feed checks, the owner's profile and a photo post from Locket Broadcast. Everything else is tested against local fakes only.
 
 | Task | Code | Open |
 | --- | --- | --- |
@@ -47,6 +47,7 @@ Everything below is tested against local fakes only. **Nothing has been verified
 | 3. Outbound media | Done | Live check |
 | 4. Chat socket, reply context, `ResolveIdentifier` | Done | Live check |
 | 5. `bbctl` integration | Config and README done | Run on a Beeper account |
+| 6. Sync and backfill | Done | Live check |
 
 ### Profiles
 * `GetUserInfo` (`pkg/connector/userinfo.go`) serves friends and the owner, with a 20 minute cache. `syncOwnerProfile` runs on every connect and then every 30 minutes. It updates the owner's ghost, `RemoteName`, `RemoteProfile` and the Locket Broadcast room avatar. A failure never blocks the connection.
@@ -57,6 +58,20 @@ Everything below is tested against local fakes only. **Nothing has been verified
 * `GetFriends` lists Firestore `users/{uid}/friends`, then calls `fetchUserV2` for each friend, as `locketlam` does. It is cached for 12 minutes, or 1 minute if a profile is missing.
 * `ResolveIdentifier` checks friends first, then the public invite page (username) or `fetchUserV2` (UID).
 * `syncFriendGhosts` runs in the background after the first successful sync and never creates rooms. It downloads each picture once per start and uploads only changed ones. `GetContactList` downloads no pictures.
+
+### Sync and backfill (`pkg/connector/sync.go`, `backfill.go`, `pkg/locket/history.go`)
+* `SyncAll` runs on connect and for the `sync` command: chats, feed, owner profile and reactions, then friends' profiles in the background. Chats go first, because bridgev2 skips missed DMs that are older than the newest bridged message in a room.
+* `FetchMessages` merges DMs with moments. Each page covers a different time range, so a batch stops where the shorter one ends. The cursor stores the place in both histories. Older moments are never dropped for lying outside the DMs' time range.
+* A reply to a moment in a later batch already points to it, since batch sending has predictable event IDs. Replies to unknown moments quote "Locket moment" instead.
+* Media errors 403 and 404 and unusable files become a text placeholder. Other failures are retried, then fail the batch, and bridgev2 repeats it an hour later. The feed position never passes a moment that wasn't bridged.
+* Media is uploaded by the bot. The event sender is still the moment's author.
+* DM history is Firestore `conversations/{id}/messages` by `created_at desc` with `pageToken`. `locketlam` reads only its first page, so the paging comes from the Firestore API.
+* **There is no documented endpoint for older moments.** `GetMomentHistory` does what `locketlam`'s `get_shared_moments_by_user` does: `getLatestMomentV2` without `last_fetch`, with the last returned ID as `sync_token`. On the live account, the first call without either returned one moment. Whether the next calls return older ones is **unconfirmed**. If they don't, history has only each friend's latest moment, and the rest of the backfill still works. `locketlam` finds own old moments from chat thumbnails instead, so Locket Broadcast history is the least certain part.
+* Reaction summaries are not backfilled for posts older than 24 hours.
+
+### Live checks for backfill
+1. In the log, `Queued Locket chat sync` shows the number of conversations. `Fetched Locket history` shows `found`, `new`, `chat_done` and `moments_done` for each batch. If `moments_done` is true at once and rooms have one moment at most, `sync_token` doesn't page back.
+2. Does the feed return every moment posted since the last poll, or only the newest? If only the newest, moments posted close together can be missed.
 
 ### Live checks for Task 1
 See the README for the commands.

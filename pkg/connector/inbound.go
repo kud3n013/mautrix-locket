@@ -62,6 +62,10 @@ func (lc *LocketClient) wasPosted(id string) bool {
 	return lc.posted[id]
 }
 
+// errDeliveryPending means that Matrix is still busy with the room, for example
+// with a backfill. The feed position stays, so the next poll checks again.
+var errDeliveryPending = errors.New("moment is waiting for Matrix delivery")
+
 func (lc *LocketClient) applyBatch(ctx context.Context, batch *locket.FeedBatch) error {
 	login := lc.userLogin
 	meta := login.Metadata.(*UserLoginMetadata)
@@ -94,6 +98,8 @@ func (lc *LocketClient) applyBatch(ctx context.Context, batch *locket.FeedBatch)
 	return nil
 }
 
+const deliveryTimeout = time.Minute
+
 func (lc *LocketClient) queueMoment(ctx context.Context, m locket.Moment) error {
 	login := lc.userLogin
 	room, ok := lc.momentPortal(m)
@@ -119,8 +125,8 @@ func (lc *LocketClient) queueMoment(ctx context.Context, m locket.Moment) error 
 		select {
 		case <-ctx.Done():
 			return ctx.Err()
-		case <-time.After(2 * time.Minute):
-			return errors.New("timed out waiting for Matrix delivery")
+		case <-time.After(deliveryTimeout):
+			return errDeliveryPending
 		case <-done:
 		}
 	}
@@ -134,7 +140,11 @@ func (lc *LocketClient) queueMoment(ctx context.Context, m locket.Moment) error 
 	return nil
 }
 
-func (lc *LocketClient) convertMoment(ctx context.Context, portal *bridgev2.Portal, intent bridgev2.MatrixAPI, m locket.Moment) (*bridgev2.ConvertedMessage, error) {
+func (lc *LocketClient) momentMetadata(portal *bridgev2.Portal, m locket.Moment) *MessageMetadata {
+	return &MessageMetadata{MomentUID: m.ID, AuthorUID: m.AuthorUID, Caption: m.Caption, IsBroadcast: portal.ID == BroadcastPortalID}
+}
+
+func (lc *LocketClient) convertMoment(ctx context.Context, portal *bridgev2.Portal, _ bridgev2.MatrixAPI, m locket.Moment) (*bridgev2.ConvertedMessage, error) {
 	link, kind := m.ThumbnailURL, event.MessageType(event.MsgImage)
 	if m.VideoURL != "" {
 		link, kind = m.VideoURL, event.MsgVideo
@@ -144,7 +154,9 @@ func (lc *LocketClient) convertMoment(ctx context.Context, portal *bridgev2.Port
 		return nil, err
 	}
 	name := "moment." + strings.SplitN(mime, "/", 2)[1]
-	uri, file, err := intent.UploadMedia(ctx, portal.MXID, data, name, mime)
+	// Hungryserv rejects uploads from ghosts, so upload as the bot. The event is
+	// still sent by the moment's author.
+	uri, file, err := lc.connector.br.Bot.UploadMedia(ctx, portal.MXID, data, name, mime)
 	if err != nil {
 		return nil, err
 	}
@@ -155,7 +167,7 @@ func (lc *LocketClient) convertMoment(ctx context.Context, portal *bridgev2.Port
 	if content.Body == "" {
 		content.Body = name
 	}
-	meta := &MessageMetadata{MomentUID: m.ID, AuthorUID: m.AuthorUID, Caption: m.Caption, IsBroadcast: portal.ID == BroadcastPortalID}
+	meta := lc.momentMetadata(portal, m)
 	return &bridgev2.ConvertedMessage{Parts: []*bridgev2.ConvertedMessagePart{{Type: event.EventMessage, Content: content, DBMetadata: meta, Extra: map[string]any{"fi.mau.locket.moment": meta}}}}, nil
 }
 
@@ -181,6 +193,11 @@ func (lc *LocketClient) chatEvent(cm locket.ChatMessage) *simplevent.Message[loc
 // convertChat shows which moment a comment belongs to: as a reply when the
 // moment is in the same room, otherwise as a quoted line above the text.
 func (lc *LocketClient) convertChat(ctx context.Context, portal *bridgev2.Portal, _ bridgev2.MatrixAPI, cm locket.ChatMessage) (*bridgev2.ConvertedMessage, error) {
+	return lc.convertChatWith(ctx, portal, cm, nil)
+}
+
+// convertChatWith also accepts moments that backfill is about to put in the room.
+func (lc *LocketClient) convertChatWith(ctx context.Context, portal *bridgev2.Portal, cm locket.ChatMessage, upcoming map[string]bool) (*bridgev2.ConvertedMessage, error) {
 	content := &event.MessageEventContent{MsgType: event.MsgText, Body: cm.Body}
 	part := &bridgev2.ConvertedMessagePart{Type: event.EventMessage, Content: content}
 	converted := &bridgev2.ConvertedMessage{Parts: []*bridgev2.ConvertedMessagePart{part}}
@@ -195,6 +212,10 @@ func (lc *LocketClient) convertChat(ctx context.Context, portal *bridgev2.Portal
 	}
 	if row != nil && !row.HasFakeMXID() && (row.Room == portal.PortalKey || br.Config.CrossRoomReplies) {
 		converted.ReplyTo = &networkid.MessageOptionalPartID{MessageID: row.ID}
+		return converted, nil
+	}
+	if row == nil && upcoming[cm.MomentUID] {
+		converted.ReplyTo = &networkid.MessageOptionalPartID{MessageID: networkid.MessageID(cm.MomentUID)}
 		return converted, nil
 	}
 	label, link := "Locket moment", ""
@@ -225,17 +246,23 @@ func (lc *LocketClient) convertChat(ctx context.Context, portal *bridgev2.Portal
 	return converted, nil
 }
 
+// sentWithToken checks for a DM sent from Matrix that is saved under another ID.
+// Locket may confirm sends with only a client token, then assign a Firestore ID.
+func (lc *LocketClient) sentWithToken(ctx context.Context, cm locket.ChatMessage) (bool, error) {
+	if cm.SenderUID != lc.self || cm.ClientToken == "" {
+		return false, nil
+	}
+	existing, err := lc.connector.br.DB.Message.GetPartByID(ctx, lc.userLogin.ID, networkid.MessageID(cm.ClientToken), "")
+	return existing != nil, err
+}
+
 func (lc *LocketClient) queueChat(cm locket.ChatMessage) {
 	evt := lc.chatEvent(cm)
 	if evt == nil {
 		return
 	}
-	if cm.SenderUID == lc.self && cm.ClientToken != "" {
-		// Locket may confirm sends with only a client token, then assign a Firestore ID.
-		existing, err := lc.connector.br.DB.Message.GetPartByID(lc.connector.br.BackgroundCtx, lc.userLogin.ID, networkid.MessageID(cm.ClientToken), "")
-		if err == nil && existing != nil {
-			return
-		}
+	if sent, err := lc.sentWithToken(lc.connector.br.BackgroundCtx, cm); err == nil && sent {
+		return
 	}
 	if !lc.userLogin.QueueRemoteEvent(evt).Success {
 		lc.userLogin.Log.Warn().Msg("Failed to queue Locket DM")

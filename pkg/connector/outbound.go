@@ -185,11 +185,19 @@ func (lc *LocketClient) otherReactions(ctx context.Context, msg networkid.Messag
 	slices.SortFunc(rows, func(a, b *database.Reaction) int { return a.Timestamp.Compare(b.Timestamp) })
 	var out strings.Builder
 	for _, r := range rows {
-		if r.Emoji != except {
-			out.WriteString(r.Emoji)
+		if emoji := reactionEmoji(r); emoji != except {
+			out.WriteString(emoji)
 		}
 	}
 	return out.String(), nil
+}
+
+// reactionEmoji reads the ID, since bridgev2 saves only that for backfilled reactions.
+func reactionEmoji(r *database.Reaction) string {
+	if r.Emoji == "" {
+		return string(r.EmojiID)
+	}
+	return r.Emoji
 }
 
 func (lc *LocketClient) HandleMatrixReactionRemove(ctx context.Context, msg *bridgev2.MatrixReactionRemove) error {
@@ -208,14 +216,15 @@ func (lc *LocketClient) HandleMatrixReactionRemove(ctx context.Context, msg *bri
 		return nil
 	}
 	peer, id := string(msg.Portal.ID), string(old.MessageID)
-	others, err := lc.otherReactions(ctx, old.MessageID, old.Emoji)
+	emoji := reactionEmoji(old)
+	others, err := lc.otherReactions(ctx, old.MessageID, emoji)
 	if err != nil {
 		return err
 	}
 	if others != "" {
 		return lc.api.SendChatReaction(ctx, peer, id, others)
 	}
-	return lc.api.RemoveChatReaction(ctx, peer, id, old.Emoji)
+	return lc.api.RemoveChatReaction(ctx, peer, id, emoji)
 }
 
 func (lc *LocketClient) HandleMatrixMessageRemove(ctx context.Context, msg *bridgev2.MatrixMessageRemove) error {
