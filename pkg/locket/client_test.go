@@ -94,6 +94,7 @@ func TestLoginRefreshRetry(t *testing.T) {
 }
 
 func TestEarlyRefreshAndFeed(t *testing.T) {
+	var calls atomic.Int32
 	c := testClient(t, func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Path == "/v1/token" {
 			fmt.Fprint(w, `{"user_id":"me","id_token":"new","refresh_token":"old","expires_in":"3600"}`)
@@ -104,6 +105,10 @@ func TestEarlyRefreshAndFeed(t *testing.T) {
 				Sync string            `json:"sync_token"`
 				Last map[string]string `json:"last_fetch"`
 			}
+		}
+		if calls.Add(1) > 1 {
+			fmt.Fprint(w, `{"result":{"status":304}}`)
+			return
 		}
 		if r.Header.Get("Authorization") != "Bearer new" || json.NewDecoder(r.Body).Decode(&v) != nil || v.Data.Sync != "oldID" || v.Data.Last["value"] != "1234" || v.Data.Last["@type"] != int64Value(0)["@type"] {
 			t.Error("bad feed request")
@@ -246,6 +251,97 @@ func TestWatchChat(t *testing.T) {
 	err := c.WatchChat(ctx, time.Now(), func(m ChatMessage) { got = m; cancel() }, func(err error) { t.Error(err); cancel() })
 	if !errors.Is(err, context.Canceled) || got.ID != "dm" || got.SenderUID != "peer" || got.ReceiverUID != "me" || got.MomentUID != "m" {
 		t.Fatal("chat delivery failed", err)
+	}
+}
+
+// The live WebSocket didn't announce a DM, so the conversation list has to.
+func TestWatchChatWithSilentSocket(t *testing.T) {
+	for _, socket := range []bool{true, false} {
+		old := chatPollInterval
+		chatPollInterval = 20 * time.Millisecond
+		t.Cleanup(func() { chatPollInterval = old })
+		var lists, reads atomic.Int32
+		start := time.Now().UTC()
+		c := testClient(t, func(w http.ResponseWriter, r *http.Request) {
+			sent := lists.Load() > 5
+			latest := start.Add(-time.Hour)
+			if sent {
+				latest = start.Add(time.Second)
+			}
+			switch {
+			case strings.HasSuffix(r.URL.Path, "/users/me/conversations"):
+				lists.Add(1)
+				fmt.Fprintf(w, `{"documents":[{"name":"x/documents/users/me/conversations/abc","updateTime":%q,"fields":{"members":{"arrayValue":{"values":[{"stringValue":"me"},{"stringValue":"peer"}]}}}}]}`, latest.Format(time.RFC3339Nano))
+			case r.URL.Path == "/wss_v2/chat":
+				if !socket {
+					w.WriteHeader(500)
+					return
+				}
+				ws, err := websocket.Accept(w, r, nil)
+				if err != nil {
+					return
+				}
+				defer ws.CloseNow()
+				_, _, _ = ws.Read(r.Context())
+			case strings.HasSuffix(r.URL.Path, "/conversations/abc/messages"):
+				reads.Add(1)
+				if !sent {
+					fmt.Fprint(w, "{}")
+					return
+				}
+				fmt.Fprintf(w, `{"documents":[{"name":"x/documents/conversations/abc/messages/dm","fields":{"sender":{"stringValue":"peer"},"body":{"stringValue":"hi"},"created_at":{"timestampValue":%q}}}]}`, latest.Format(time.RFC3339Nano))
+			}
+		})
+		ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+		got := 0
+		err := c.WatchChat(ctx, start, func(ChatMessage) {
+			got++
+			time.AfterFunc(200*time.Millisecond, cancel)
+		}, func(err error) {
+			if socket {
+				t.Error(err)
+			}
+		})
+		cancel()
+		if !errors.Is(err, context.Canceled) || got != 1 {
+			t.Fatal("silent socket", socket, got, err)
+		}
+		// Connecting, the change and the poll after it. An idle chat isn't read.
+		if n := reads.Load(); n > 5 {
+			t.Fatal("read an unchanged chat", n)
+		}
+	}
+}
+
+// Locket returns only the newest moment, so the others need their own request.
+func TestFeedFindsHiddenMoments(t *testing.T) {
+	type moment struct {
+		id, user string
+		at       int64
+	}
+	all := []moment{{"c3", "cat", 2003}, {"b2", "bob", 2002}, {"b1", "bob", 2001}, {"a1", "ann", 1000}}
+	c := testClient(t, func(w http.ResponseWriter, r *http.Request) {
+		var v struct {
+			Data struct {
+				Excluded []string `json:"excluded_users"`
+			}
+		}
+		_ = json.NewDecoder(r.Body).Decode(&v)
+		for _, m := range all {
+			if !slices.Contains(v.Data.Excluded, m.user) {
+				fmt.Fprintf(w, `{"result":{"data":[{"canonical_uid":%q,"user":%q,"date":{"_seconds":%d}}]}}`, m.id, m.user, m.at)
+				return
+			}
+		}
+		fmt.Fprint(w, `{"result":{"data":[]}}`)
+	})
+	b, err := c.GetLatestMoments(t.Context(), "a1", 1900*1000)
+	if err != nil || len(b.Moments) != 2 || b.Moments[0].ID != "b2" || b.Moments[1].ID != "c3" || b.SyncToken != "c3" {
+		t.Fatal("hidden moments", b, err)
+	}
+	// The first fetch is a baseline and needs no extra requests.
+	if b, err = c.GetLatestMoments(t.Context(), "", 0); err != nil || len(b.Moments) != 1 {
+		t.Fatal("baseline", b, err)
 	}
 }
 

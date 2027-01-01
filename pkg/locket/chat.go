@@ -115,8 +115,9 @@ type field struct {
 }
 
 type document struct {
-	Name   string
-	Fields map[string]field
+	Name       string
+	UpdateTime string
+	Fields     map[string]field
 }
 
 type page struct {
@@ -175,6 +176,7 @@ func (d document) chatMessage(path, self, peer string) (ChatMessage, bool) {
 
 type conversationDoc struct {
 	id, peer string
+	version  string // changes with every new message
 	fields   map[string]field
 }
 
@@ -211,7 +213,7 @@ func (c *Client) listConversations(ctx context.Context, self string) ([]conversa
 				a, b = b, a
 			}
 			if a == self && b != self && ValidID(b) && b != "feed" {
-				out = append(out, conversationDoc{id, b, d.Fields})
+				out = append(out, conversationDoc{id, b, d.UpdateTime + " " + d.Fields["latest_message"].Map.Fields["created_at"].Time.String(), d.Fields})
 			}
 		}
 		if p.NextPageToken == "" {
@@ -228,11 +230,11 @@ type conversation struct {
 	seen           map[string]bool
 }
 
-// The WebSocket reference exposes opaque frames. Read the corresponding
-// Firestore documents so typing/status frames cannot become messages.
+// catchUp reads new messages from Firestore. The WebSocket reference exposes
+// opaque frames, so typing/status frames cannot become messages this way.
 func (c *Client) catchUp(ctx context.Context, conv *conversation, handle ChatHandler) error {
 	path := "conversations/" + conv.id + "/messages"
-	q := url.Values{"pageSize": {"200"}, "orderBy": {"created_at desc"}}
+	q := url.Values{"pageSize": {"30"}, "orderBy": {"created_at desc"}}
 	var messages []ChatMessage
 	for {
 		p, err := c.list(ctx, path, q)
@@ -273,8 +275,9 @@ func (c *Client) catchUp(ctx context.Context, conv *conversation, handle ChatHan
 	return nil
 }
 
-func (c *Client) stream(ctx context.Context, conv *conversation, handle ChatHandler) error {
-	target := ChatWSURL + "?" + url.Values{"userId": {conv.self}, "otherUserId": {conv.peer}}.Encode()
+// stream calls wake on connect and for every frame, until the socket closes.
+func (c *Client) stream(ctx context.Context, self, peer string, wake func()) error {
+	target := ChatWSURL + "?" + url.Values{"userId": {self}, "otherUserId": {peer}}.Encode()
 	var rejected string
 	for {
 		s, err := c.valid(ctx, rejected)
@@ -320,10 +323,11 @@ func (c *Client) stream(ctx context.Context, conv *conversation, handle ChatHand
 			}
 		}()
 		for {
-			if err = c.catchUp(streamCtx, conv, handle); err != nil {
-				return err
-			}
+			wake()
 			if _, _, err = ws.Read(streamCtx); err != nil {
+				if errors.Is(streamCtx.Err(), context.DeadlineExceeded) {
+					return nil // Time to reconnect with a new token.
+				}
 				return errors.New("chat WebSocket closed")
 			}
 		}
@@ -334,8 +338,49 @@ func (c *Client) ListenChat(ctx context.Context, handle ChatHandler) error {
 	return c.WatchChat(ctx, time.Now(), handle, func(error) {})
 }
 
-// WatchChat delivers DMs sent after start, discovers new conversations and
-// reconnects each peer independently.
+// How often WatchChat looks for conversations that changed.
+var chatPollInterval = 15 * time.Second
+
+// keepTrying repeats fn until ctx ends, and waits longer after quick failures.
+func keepTrying(ctx context.Context, report func(error), fn func() error) {
+	delay := time.Second
+	for ctx.Err() == nil {
+		began := time.Now()
+		err := fn()
+		if ctx.Err() != nil {
+			return
+		}
+		if time.Since(began) > time.Minute {
+			delay = time.Second
+		}
+		if err != nil {
+			report(err)
+		}
+		select {
+		case <-ctx.Done():
+		case <-time.After(delay):
+		}
+		delay = min(2*delay, time.Minute)
+	}
+}
+
+type chatWatcher struct {
+	stop    context.CancelFunc
+	wake    chan struct{}
+	version string
+	again   bool
+}
+
+func (w *chatWatcher) notify() {
+	select {
+	case w.wake <- struct{}{}:
+	default:
+	}
+}
+
+// WatchChat delivers DMs sent after start and discovers new conversations. On a
+// live account the WebSocket stayed silent for a new DM, so changes in the list
+// of conversations also trigger a read. Each peer reconnects independently.
 // Callbacks can run concurrently for different conversations.
 func (c *Client) WatchChat(ctx context.Context, start time.Time, handle ChatHandler, report func(error)) error {
 	s, err := c.valid(ctx, "")
@@ -346,49 +391,57 @@ func (c *Client) WatchChat(ctx context.Context, start time.Time, handle ChatHand
 	var wg sync.WaitGroup
 	defer wg.Wait()
 	defer cancel()
-	active := map[string]context.CancelFunc{}
-	ticker := time.NewTicker(45 * time.Second)
+	active := map[string]*chatWatcher{}
+	ticker := time.NewTicker(chatPollInterval)
 	defer ticker.Stop()
 	for {
-		peers, err := c.conversations(ctx, s.UID)
+		docs, err := c.listConversations(ctx, s.UID)
 		if err != nil {
 			if ctx.Err() == nil {
 				report(err)
 			}
 		} else {
-			for id, stop := range active {
-				if _, ok := peers[id]; !ok {
-					stop()
-					delete(active, id)
-				}
-			}
-			for id, peer := range peers {
-				if active[id] != nil {
+			listed := map[string]bool{}
+			for _, d := range docs {
+				listed[d.id] = true
+				if w := active[d.id]; w != nil {
+					// Once more on the next poll, in case the list changed first.
+					changed := w.version != d.version
+					if changed || w.again {
+						w.notify()
+					}
+					w.version, w.again = d.version, changed
 					continue
 				}
 				run, stop := context.WithCancel(ctx)
-				active[id] = stop
+				w := &chatWatcher{stop: stop, wake: make(chan struct{}, 1), version: d.version}
+				active[d.id] = w
+				w.notify()
 				wg.Go(func() {
-					conv := conversation{s.UID, peer, id, start, map[string]bool{}}
-					delay := time.Second
-					for run.Err() == nil {
-						began := time.Now()
-						err := c.stream(run, &conv, handle)
-						if run.Err() != nil {
-							return
+					conv := conversation{s.UID, d.peer, d.id, start, map[string]bool{}}
+					keepTrying(run, report, func() error {
+						for {
+							select {
+							case <-run.Done():
+								return nil
+							case <-w.wake:
+							}
+							if err := c.catchUp(run, &conv, handle); err != nil {
+								w.notify()
+								return err
+							}
 						}
-						if time.Since(began) > time.Minute {
-							delay = time.Second
-						}
-						report(err)
-						select {
-						case <-run.Done():
-							return
-						case <-time.After(delay):
-						}
-						delay = min(2*delay, time.Minute)
-					}
+					})
 				})
+				wg.Go(func() {
+					keepTrying(run, report, func() error { return c.stream(run, s.UID, d.peer, w.notify) })
+				})
+			}
+			for id, w := range active {
+				if !listed[id] {
+					w.stop()
+					delete(active, id)
+				}
 			}
 		}
 		select {

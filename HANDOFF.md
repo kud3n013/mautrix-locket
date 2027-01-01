@@ -66,12 +66,13 @@ Confirmed on a live account: login, feed checks, the owner's profile and a photo
 * Media errors 403 and 404 and unusable files become a text placeholder. Other failures are retried, then fail the batch, and bridgev2 repeats it an hour later. The feed position never passes a moment that wasn't bridged.
 * Media is uploaded by the bot. The event sender is still the moment's author.
 * DM history is Firestore `conversations/{id}/messages` by `created_at desc` with `pageToken`. `locketlam` reads only its first page, so the paging comes from the Firestore API.
-* **There is no documented endpoint for older moments.** `GetMomentHistory` does what `locketlam`'s `get_shared_moments_by_user` does: `getLatestMomentV2` without `last_fetch`, with the last returned ID as `sync_token`. On the live account, the first call without either returned one moment. Whether the next calls return older ones is **unconfirmed**. If they don't, history has only each friend's latest moment, and the rest of the backfill still works. `locketlam` finds own old moments from chat thumbnails instead, so Locket Broadcast history is the least certain part.
+* **There is no documented endpoint for older moments.** `GetMomentHistory` does what `locketlam`'s `get_shared_moments_by_user` does: `getLatestMomentV2` without `last_fetch`, with the last returned ID as `sync_token`. On the live account, the first call without either returned one moment. The next calls **don't** return older ones: in the first live sync (12 chats), `moments_done` was true at once in every room. So history has only each friend's latest moment while DM history is complete. `locketlam` finds own old moments from chat thumbnails instead, so Locket Broadcast history is the least certain part.
 * Reaction summaries are not backfilled for posts older than 24 hours.
 
 ### Live checks for backfill
 1. In the log, `Queued Locket chat sync` shows the number of conversations. `Fetched Locket history` shows `found`, `new`, `chat_done` and `moments_done` for each batch. If `moments_done` is true at once and rooms have one moment at most, `sync_token` doesn't page back.
-2. Does the feed return every moment posted since the last poll, or only the newest? If only the newest, moments posted close together can be missed.
+2. The feed returned only the newest moment (live, 2027-01-01), and 304 when `sync_token` was that moment. `otherNewMoments` therefore asks again without the authors seen so far. Still to confirm: a new moment arriving live.
+3. The chat WebSocket did not announce a live DM (one sample), which then waited for the hourly reconnect. `WatchChat` now also reads a chat when its entry in the conversation list changes.
 
 ### Live checks for Task 1
 See the README for the commands.
