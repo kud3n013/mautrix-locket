@@ -1,0 +1,89 @@
+# locketbridge
+
+An experimental Go bridge between Locket Camera and Matrix or Beeper, using mautrix bridgev2 v0.34.0. The CLI and bridge share the same Locket client.
+
+**Posting a standalone image or video in Locket Feed sends it to all your Locket friends.** A text reply to a moment sends a private Locket DM to its author with the original moment attached. The text remains visible in your Matrix feed. Keep that room private.
+
+## Build and check
+
+Use Go 1.27.5, a C compiler for SQLite, and FFmpeg with libwebp and libx265. Run these commands in the repository root.
+
+```sh
+umask 077
+./build.sh
+make check
+go test -race ./...
+./locketbridge -e -c config.example.yaml
+./locketctl --help
+```
+
+The test suite uses local HTTP and WebSocket servers, a temporary SQLite database, simulated Matrix uploads and real FFmpeg when installed. Fixtures reflect the reference implementations. No live Locket captures were available. Authentication, App Check enforcement, delivery and cursor behavior still need verification on a real account.
+
+## Credentials and probes
+
+Both processes need the Firebase client API key for Locket in `LOCKET_FIREBASE_API_KEY`. Use the value of `SessionManager.FIREBASE_API_KEY` from the [pinned session reference](https://github.com/leanhminh2104/locketlam/blob/9becbe5/locketlam/session.py). With that checkout at the path specified in [HANDOFF.md](HANDOFF.md), this shell assignment reads the constant without executing the Python client or displaying its value.
+
+```sh
+LOCKET_FIREBASE_API_KEY="$(awk -F '"' '/^    FIREBASE_API_KEY = / {print $2; exit}' /tmp/refs/locketlam/locketlam/session.py)"
+export LOCKET_FIREBASE_API_KEY
+test -n "$LOCKET_FIREBASE_API_KEY"
+```
+
+Use a private shell without tracing. For CLI probes only, set either `LOCKET_EMAIL` and `LOCKET_PASSWORD` or `LOCKET_REFRESH_TOKEN` through your environment. The refresh token takes precedence. The bridge obtains account credentials through Matrix login. It stores the refresh token and feed position in the bridge database. Protect config files, database files and backups with mode 0600. The CLI does not save credentials or print tokens. Feed and chat commands display private content.
+
+```sh
+./locketctl login
+./locketctl feed
+LOCKET_LIVE=1 go test -count=1 -run '^TestLiveLoginAndFeed$' ./pkg/locket
+./locketctl watch-chat
+```
+
+The live test logs in, refreshes the session and requests the feed twice. Use Ctrl-C to stop watching chat. The following commands **send real messages or posts**. Use only a designated test recipient. The image command requires either `--to` or an explicit `--all`.
+
+```sh
+./locketctl send-dm FRIEND_UID 'Test DM'
+./locketctl send-dm --moment MOMENT_ID FRIEND_UID 'Test reply'
+./locketctl post-image --to FRIEND_UID --caption 'Test photo' photo.jpg
+```
+
+Start without `LOCKET_APP_CHECK`. On an App Check refusal, stop testing writes. Record the operation, HTTP status and sanitized error. Never paste passwords, signed URLs, raw response bodies or tokens into logs or issues. The optional `LOCKET_APP_CHECK` environment variable supplies a valid token if you have one. The bridge cannot mint or renew iOS attestations. A successful login or read does not prove that writes are allowed.
+
+## Beeper
+
+Use a fresh directory or back up your existing config first. Sign into bbctl with `bbctl login`. The config command below registers a self-hosted appservice on your account. Choose a unique name. Skip this step if you already have its config.
+
+```sh
+umask 077
+bbctl config --type bridgev2 --output config.yaml sh-locket
+```
+
+Add the following top-level block to the generated file, preserving the Beeper appservice tokens, double-puppet secrets and WebSocket settings.
+
+```yaml
+network:
+    poll_interval_seconds: 45
+    ffmpeg_path: ffmpeg
+```
+
+Run `./locketbridge -c config.yaml` directly with the Firebase key in its environment. Do **not** generate a replacement registration with `-g` for Beeper. Check `bbctl whoami` for `sh-locket`. The local bridge-manager template was tested offline with placeholder values. Account registration and a running Beeper connection require separate verification.
+
+## Standalone Matrix
+
+1. Generate a new config with `umask 077` and `./locketbridge -e -c config.yaml`.
+2. Set `homeserver.address`, `homeserver.domain`, the reachable appservice address and bind settings. Replace the example permissions with your Matrix ID as admin. Set `bridge.split_portals: true` on a fresh install to isolate accounts.
+3. Configure PostgreSQL or use `database.type: sqlite3-fk-wal` with `database.uri: file:locket.db?_txlock=immediate`.
+4. Run `./locketbridge -g -c config.yaml -r registration.yaml`. Install that registration on your homeserver, reload its configuration, and run `./locketbridge -c config.yaml`.
+
+## Login and behavior
+
+Open a private management chat with the configured bot and run `!locket login`. Choose email and password or a Firebase refresh token. Apple or phone sign-in requires an existing refresh token from your own authorized session. The bridge has no native SSO flow. Disconnecting stops local sync. It does not revoke the Firebase session remotely.
+
+* The first successful feed poll creates **Locket Feed** and records a baseline. To test inbound delivery, have a friend post a **new** captioned photo, then wait one poll. The default is 45 seconds. Values below 30 use the default. Restart with the same database and check for duplicates.
+* The bridge saves the feed position after Matrix records new posts. If an upload fails, check logs and media access. A persistent failure prevents the cursor advancing. Only HTTPS media from Firebase Storage is accepted. The client uses the newest canonical ID when no explicit sync token is returned. Forward polling with that fallback needs live confirmation.
+* Feed posts accept JPEG, PNG, WebP or MP4 up to 64 MiB subject to Matrix limits. FFmpeg encodes WebP images, extracts a poster frame and retries HEVC compression to get below 6 MiB. Shorten videos that still exceed the limit. Reactions target moments. Redacting your own moment deletes it on Locket. Removing reactions and deleting DMs are unsupported.
+* Start a text DM with `!locket start-chat @username` or `!locket start-chat uid:FRIEND_UID`. Public username lookup depends on the invite page. Conversations are discovered every 45 seconds. Each peer gets a WebSocket. A frame prompts a Firestore read because the reference leaves frame contents unspecified. The client also checks for missed messages on socket reconnect. It starts at process login time and does not backfill old DMs or recover messages from before a process restart. If chat is silent, check Firestore access and WebSocket errors independently of feed status.
+* For a live smoke test, verify a new photo, its caption, a text reply, an emoji reaction, both DM directions and a restart. Confirm the audience before testing a Matrix feed upload. A test account with only consenting contacts is recommended.
+
+## References
+
+The protocol implementation follows [locketlam](https://github.com/leanhminh2104/locketlam/tree/9becbe5) (see [MIT notice](LICENSE.locketlam)), [Locket_API](https://github.com/Epchannel/Locket_API/tree/244c33f), the [Firebase Auth REST API](https://firebase.google.com/docs/reference/rest/auth) and [Firestore document listing](https://firebase.google.com/docs/firestore/reference/rest/v1/projects.databases.documents/list). Connector patterns follow [mautrix-twilio](https://github.com/mautrix/twilio/tree/18579cd). The module path in the supplied scaffold remains a placeholder. This repository is independent of the Zalo bridge.

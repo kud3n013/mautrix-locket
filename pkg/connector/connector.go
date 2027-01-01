@@ -1,0 +1,126 @@
+package connector
+
+import (
+	"context"
+	"errors"
+
+	"github.com/youruser/locketbridge/pkg/locket"
+	"go.mau.fi/util/configupgrade"
+	"go.mau.fi/util/l10n"
+	"maunium.net/go/mautrix/bridgev2"
+	"maunium.net/go/mautrix/bridgev2/database"
+	"maunium.net/go/mautrix/bridgev2/networkid"
+)
+
+const (
+	FeedPortalID networkid.PortalID = "feed"
+	FlowEmail    string             = "email"
+	FlowToken    string             = "refresh_token"
+)
+
+type Config struct {
+	PollIntervalSeconds int    `yaml:"poll_interval_seconds"`
+	FFmpegPath          string `yaml:"ffmpeg_path"`
+}
+
+const ExampleConfig = `# Polling interval in seconds. Values below 30 use 45 seconds.
+poll_interval_seconds: 45
+# Path to ffmpeg binary for HEVC video moment transcoding (under 6 MB).
+ffmpeg_path: ffmpeg`
+
+type UserLoginMetadata struct {
+	UID          string   `json:"uid"`
+	RefreshToken string   `json:"refresh_token"`
+	SyncToken    string   `json:"sync_token,omitempty"`
+	LastFetchMs  int64    `json:"last_fetch_ms,omitempty"`
+	BaselineIDs  []string `json:"baseline_ids,omitempty"`
+}
+
+type MessageMetadata struct {
+	MomentUID string `json:"moment_uid,omitempty"`
+	AuthorUID string `json:"author_uid,omitempty"`
+}
+
+type LocketConnector struct {
+	br     *bridgev2.Bridge
+	Config Config
+}
+
+var _ bridgev2.NetworkConnector = (*LocketConnector)(nil)
+
+func (lc *LocketConnector) Init(bridge *bridgev2.Bridge) {
+	lc.br = bridge
+}
+
+func (lc *LocketConnector) Start(ctx context.Context) error {
+	return nil
+}
+
+func (lc *LocketConnector) GetName() bridgev2.BridgeName {
+	return bridgev2.BridgeName{
+		DisplayName:          "Locket",
+		NetworkURL:           "https://locketcamera.com",
+		NetworkID:            "locket",
+		BeeperBridgeType:     "github.com/youruser/locketbridge",
+		DefaultCommandPrefix: "!locket",
+		DefaultPort:          29349,
+	}
+}
+
+func (lc *LocketConnector) GetBridgeInfoVersion() (info, capabilities int) {
+	return 1, 1
+}
+
+func (lc *LocketConnector) GetCapabilities() *bridgev2.NetworkGeneralCapabilities {
+	return &bridgev2.NetworkGeneralCapabilities{Provisioning: bridgev2.ProvisioningCapabilities{ResolveIdentifier: bridgev2.ResolveIdentifierCapabilities{CreateDM: true, LookupUsername: true}}}
+}
+
+func (lc *LocketConnector) GetConfig() (example string, data any, upgrader configupgrade.Upgrader) {
+	return ExampleConfig, &lc.Config, configupgrade.SimpleUpgrader(func(helper configupgrade.Helper) {
+		helper.Copy(configupgrade.Int, "poll_interval_seconds")
+		helper.Copy(configupgrade.Str, "ffmpeg_path")
+	})
+}
+
+func (lc *LocketConnector) GetDBMetaTypes() database.MetaTypes {
+	return database.MetaTypes{
+		UserLogin: func() any { return &UserLoginMetadata{} },
+		Message:   func() any { return &MessageMetadata{} },
+	}
+}
+
+func (lc *LocketConnector) GetLoginFlows() []bridgev2.LoginFlow {
+	return []bridgev2.LoginFlow{
+		{
+			Name:        l10n.Unlocalized("Email & Password"),
+			Description: l10n.Unlocalized("Log in with your Locket email and password."),
+			ID:          FlowEmail,
+		},
+		{
+			Name:        l10n.Unlocalized("Firebase Refresh Token"),
+			Description: l10n.Unlocalized("Log in with a Firebase refresh token (for Apple/Phone SSO accounts)."),
+			ID:          FlowToken,
+		},
+	}
+}
+
+func (lc *LocketConnector) CreateLogin(ctx context.Context, user *bridgev2.User, flowID string) (bridgev2.LoginProcess, error) {
+	if flowID != FlowEmail && flowID != FlowToken {
+		return nil, errors.New("unsupported login flow")
+	}
+	return &LocketLogin{User: user, Connector: lc, FlowID: flowID}, nil
+}
+
+func (lc *LocketConnector) LoadUserLogin(ctx context.Context, login *bridgev2.UserLogin) error {
+	meta := login.Metadata.(*UserLoginMetadata)
+	if meta.UID != string(login.ID) || meta.RefreshToken == "" {
+		return errors.New("invalid Locket login metadata")
+	}
+	login.Client = newClient(lc, login, locket.Session{UID: meta.UID, RefreshToken: meta.RefreshToken})
+	return nil
+}
+
+// Retain the feed boundary when reauthenticating the same account.
+func (m *UserLoginMetadata) CopyFrom(other any) {
+	m.RefreshToken = other.(*UserLoginMetadata).RefreshToken
+}

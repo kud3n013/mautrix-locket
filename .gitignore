@@ -1,0 +1,7 @@
+/locketbridge
+/locketctl
+*.db*
+*.yaml
+*.log
+/logs/
+.env*

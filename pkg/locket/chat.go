@@ -1,0 +1,303 @@
+package locket
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"net/http"
+	"net/url"
+	"slices"
+	"strings"
+	"sync"
+	"time"
+
+	"github.com/coder/websocket"
+)
+
+func (c *Client) SendChatMessage(ctx context.Context, receiver, body, moment string) (string, error) {
+	if !ValidID(receiver) || body == "" && moment == "" {
+		return "", errors.New("invalid message or recipient")
+	}
+	var ref any
+	if moment != "" {
+		ref = moment
+		if body == "" {
+			body = "\u200b"
+		}
+	}
+	u := strings.ToUpper(randomHex())
+	token := u[:8] + "-" + u[8:12] + "-" + u[12:16] + "-" + u[16:20] + "-" + u[20:]
+	r, err := c.call(ctx, "sendChatMessageV2", object{"receiver_uid": receiver, "msg": body, "moment_uid": ref, "from_memory": false, "intensity": int64Value(0), "client_token": token})
+	if err != nil {
+		return "", err
+	}
+	var v struct {
+		ID           string `json:"msg_id"`
+		Conversation string `json:"conversation_uid"`
+	}
+	if json.Unmarshal(r.Data, &v) != nil {
+		return "", errors.New("invalid chat response")
+	}
+	if v.ID != "" {
+		return v.ID, nil
+	}
+	if v.Conversation == "" {
+		return "", errors.New("missing conversation confirmation")
+	}
+	return token, nil
+}
+
+const firestore = "https://firestore.googleapis.com/v1/projects/locket-4252a/databases/(default)/documents/"
+
+type field struct {
+	String string                   `json:"stringValue"`
+	Time   time.Time                `json:"timestampValue"`
+	Array  struct{ Values []field } `json:"arrayValue"`
+}
+
+type document struct {
+	Name   string
+	Fields map[string]field
+}
+
+type page struct {
+	Documents     []document
+	NextPageToken string
+}
+
+func (c *Client) list(ctx context.Context, path string, q url.Values) (page, error) {
+	b, _, err := c.authorized(ctx, "GET", firestore+path+"?"+q.Encode(), "Bearer", make(http.Header), nil)
+	if err != nil {
+		return page{}, err
+	}
+	var p page
+	if json.Unmarshal(b, &p) != nil {
+		return page{}, errors.New("invalid Firestore response")
+	}
+	return p, nil
+}
+
+func (d document) id(path string) string {
+	_, id, ok := strings.Cut(d.Name, "/documents/"+path+"/")
+	if !ok || !ValidID(id) {
+		return ""
+	}
+	return id
+}
+
+func (c *Client) conversations(ctx context.Context, self string) (map[string]string, error) {
+	path := "users/" + self + "/conversations"
+	peers := map[string]string{}
+	q := url.Values{"pageSize": {"200"}}
+	for {
+		p, err := c.list(ctx, path, q)
+		if err != nil {
+			return nil, err
+		}
+		for _, d := range p.Documents {
+			id := d.id(path)
+			m := d.Fields["members"].Array.Values
+			if id == "" || len(m) != 2 {
+				continue
+			}
+			a, b := m[0].String, m[1].String
+			if b == self {
+				a, b = b, a
+			}
+			if a == self && b != self && ValidID(b) && b != "feed" {
+				peers[id] = b
+			}
+		}
+		if p.NextPageToken == "" {
+			return peers, nil
+		}
+		q.Set("pageToken", p.NextPageToken)
+	}
+}
+
+type ChatHandler func(ChatMessage)
+type conversation struct {
+	self, peer, id string
+	since          time.Time
+	seen           map[string]bool
+}
+
+// The WebSocket reference exposes opaque frames. Read the corresponding
+// Firestore documents so typing/status frames cannot become messages.
+func (c *Client) catchUp(ctx context.Context, conv *conversation, handle ChatHandler) error {
+	path := "conversations/" + conv.id + "/messages"
+	q := url.Values{"pageSize": {"200"}, "orderBy": {"created_at desc"}}
+	var messages []ChatMessage
+	for {
+		p, err := c.list(ctx, path, q)
+		if err != nil {
+			return err
+		}
+		older := false
+		for _, d := range p.Documents {
+			f := d.Fields
+			msg := ChatMessage{ID: d.id(path), SenderUID: f["sender"].String, Body: f["body"].String, Timestamp: f["created_at"].Time, MomentUID: f["reply_moment"].String, ClientToken: f["client_token"].String}
+			if msg.Timestamp.IsZero() || msg.ID == "" || msg.Body == "" {
+				continue
+			}
+			if msg.Timestamp.Before(conv.since) {
+				older = true
+				continue
+			}
+			if conv.seen[msg.ID] {
+				continue
+			}
+			switch msg.SenderUID {
+			case conv.self:
+				msg.ReceiverUID = conv.peer
+			case conv.peer:
+				msg.ReceiverUID = conv.self
+			default:
+				continue
+			}
+			messages = append(messages, msg)
+		}
+		if p.NextPageToken == "" || older {
+			break
+		}
+		q.Set("pageToken", p.NextPageToken)
+	}
+	slices.Reverse(messages)
+	for _, m := range messages {
+		if m.Timestamp.After(conv.since) {
+			conv.since = m.Timestamp
+			conv.seen = map[string]bool{}
+		}
+		if !conv.seen[m.ID] {
+			handle(m)
+			conv.seen[m.ID] = true
+		}
+	}
+	return nil
+}
+
+func (c *Client) stream(ctx context.Context, conv *conversation, handle ChatHandler) error {
+	target := ChatWSURL + "?" + url.Values{"userId": {conv.self}, "otherUserId": {conv.peer}}.Encode()
+	var rejected string
+	for {
+		s, err := c.valid(ctx, rejected)
+		if err != nil {
+			return err
+		}
+		h := c.headers()
+		h.Del("Content-Type")
+		h.Del("X-Firebase-AppCheck")
+		h.Set("Authorization", "Bearer "+s.IDToken)
+		streamCtx, cancel := context.WithDeadline(ctx, s.ExpiresAt.Add(-refreshAhead))
+		ws, resp, err := websocket.Dial(streamCtx, target, &websocket.DialOptions{HTTPClient: c.httpClient, HTTPHeader: h})
+		if err != nil {
+			cancel()
+			if resp != nil && resp.StatusCode == 401 && rejected == "" {
+				rejected = s.IDToken
+				continue
+			}
+			if resp != nil {
+				return responseError(resp.StatusCode, nil)
+			}
+			return errors.New("chat WebSocket connection failed")
+		}
+		defer cancel()
+		defer ws.CloseNow()
+		ws.SetReadLimit(1 << 20)
+		go func() {
+			ticker := time.NewTicker(30 * time.Second)
+			defer ticker.Stop()
+			for {
+				select {
+				case <-streamCtx.Done():
+					return
+				case <-ticker.C:
+					ping, stop := context.WithTimeout(streamCtx, 10*time.Second)
+					err := ws.Ping(ping)
+					stop()
+					if err != nil {
+						cancel()
+						return
+					}
+				}
+			}
+		}()
+		for {
+			if err = c.catchUp(streamCtx, conv, handle); err != nil {
+				return err
+			}
+			if _, _, err = ws.Read(streamCtx); err != nil {
+				return errors.New("chat WebSocket closed")
+			}
+		}
+	}
+}
+
+func (c *Client) ListenChat(ctx context.Context, handle ChatHandler) error {
+	return c.WatchChat(ctx, handle, func(error) {})
+}
+
+// WatchChat discovers new DMs and reconnects each peer independently.
+// Callbacks can run concurrently for different conversations.
+func (c *Client) WatchChat(ctx context.Context, handle ChatHandler, report func(error)) error {
+	start := time.Now()
+	s, err := c.valid(ctx, "")
+	if err != nil {
+		return err
+	}
+	ctx, cancel := context.WithCancel(ctx)
+	var wg sync.WaitGroup
+	defer wg.Wait()
+	defer cancel()
+	active := map[string]context.CancelFunc{}
+	ticker := time.NewTicker(45 * time.Second)
+	defer ticker.Stop()
+	for {
+		peers, err := c.conversations(ctx, s.UID)
+		if err != nil {
+			if ctx.Err() == nil {
+				report(err)
+			}
+		} else {
+			for id, stop := range active {
+				if _, ok := peers[id]; !ok {
+					stop()
+					delete(active, id)
+				}
+			}
+			for id, peer := range peers {
+				if active[id] != nil {
+					continue
+				}
+				run, stop := context.WithCancel(ctx)
+				active[id] = stop
+				wg.Go(func() {
+					conv := conversation{s.UID, peer, id, start, map[string]bool{}}
+					delay := time.Second
+					for run.Err() == nil {
+						began := time.Now()
+						err := c.stream(run, &conv, handle)
+						if run.Err() != nil {
+							return
+						}
+						if time.Since(began) > time.Minute {
+							delay = time.Second
+						}
+						report(err)
+						select {
+						case <-run.Done():
+							return
+						case <-time.After(delay):
+						}
+						delay = min(2*delay, time.Minute)
+					}
+				})
+			}
+		}
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case <-ticker.C:
+		}
+	}
+}

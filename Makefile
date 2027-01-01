@@ -1,0 +1,9 @@
+.PHONY: build check
+build:
+	./build.sh
+
+check:
+	test -z "$$(gofmt -l cmd pkg)"
+	go test ./...
+	go vet ./...
+	go build ./...
