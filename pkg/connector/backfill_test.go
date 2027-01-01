@@ -4,6 +4,7 @@ import (
 	"cmp"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -70,8 +71,9 @@ type historyLocket struct {
 	base    time.Time
 	chat    []oldMessage
 	moments []oldMoment
-	posted  []string // paths that must never be requested
-	fail    int      // failing media downloads left
+	archive []oldMoment // newest first
+	posted  []string    // paths that must never be requested
+	fail    int         // failing media downloads left
 }
 
 func (h *historyLocket) RoundTrip(r *http.Request) (*http.Response, error) {
@@ -101,6 +103,33 @@ func (h *historyLocket) RoundTrip(r *http.Request) (*http.Response, error) {
 		out = `{"documents":[` + strings.Join(docs, ",") + `]}`
 	case strings.HasSuffix(path, "/friends"):
 		out = `{"documents":[{"name":"x/documents/users/me/friends/ann"}]}`
+	case strings.HasSuffix(path, "/databases/locket/documents/history/me:runQuery"):
+		var req struct {
+			StructuredQuery struct {
+				Limit   int
+				StartAt struct {
+					Values []struct{ ReferenceValue string }
+				}
+			}
+		}
+		_ = json.NewDecoder(r.Body).Decode(&req)
+		rows := h.archive
+		if values := req.StructuredQuery.StartAt.Values; len(values) == 2 {
+			idx := slices.IndexFunc(rows, func(m oldMoment) bool { return strings.HasSuffix(values[1].ReferenceValue, "/"+m.id) })
+			if idx < 0 {
+				resp.StatusCode = 400
+				break
+			}
+			rows = rows[idx+1:]
+		}
+		var docs []string
+		for _, m := range rows[:min(len(rows), req.StructuredQuery.Limit)] {
+			docs = append(docs, fmt.Sprintf(`{"document":{"name":"projects/locket-4252a/databases/locket/documents/history/me/entries/%s","fields":{"canonical_uid":{"stringValue":%q},"date":{"timestampValue":%q},"user":{"stringValue":%q},"thumbnail_url":{"stringValue":"https://firebasestorage.googleapis.com/%s"}}}}`, m.id, m.id, ts(m.at), m.author, cmp.Or(m.media, "image")))
+		}
+		if len(docs) == 0 {
+			docs = append(docs, `{"readTime":"2026-01-01T00:00:00Z"}`)
+		}
+		out = "[" + strings.Join(docs, ",") + "]"
 	case path == "/getLatestMomentV2":
 		var v struct{ Data map[string]any }
 		_ = json.NewDecoder(r.Body).Decode(&v)
@@ -459,5 +488,70 @@ func TestConnectAndSyncCommand(t *testing.T) {
 	h.timeline("ann", "p3 t4 t5 p4 t6")
 	if got := h.matrix.messages("!management:test"); len(got) != 1 || !strings.HasPrefix(got[0].content.Body, "Locket is synced.") {
 		t.Fatal("wrong reply", got)
+	}
+}
+
+func TestArchiveResumesAndFillsGapsInCompletedChats(t *testing.T) {
+	remote := testHistory()
+	remote.archive = []oldMoment{
+		{id: "p4", author: "ann", at: 70}, // already bridged by the initial chat sync
+		{id: "gap", author: "ann", at: 39},
+		{id: "own", author: "me", at: 35},
+		{id: "old", author: "ann", at: 3},
+	}
+	h := newHistoryBridge(t, remote)
+	h.check(h.lc.SyncAll(h.ctx))
+	dm := h.settle("ann")
+	h.settle(BroadcastPortalID)
+	h.backfillAll("ann")
+	h.backfillAll(BroadcastPortalID)
+	meta := h.lc.userLogin.Metadata.(*UserLoginMetadata)
+	remote.change(func() { remote.fail = 3 })
+	if err := h.lc.syncArchive(h.ctx, 2, 1, 0); err == nil || meta.Archive.Pages != 0 {
+		t.Fatal("failed upload advanced archive")
+	}
+	h.check(h.lc.syncArchive(h.ctx, 2, 1, 0))
+	if meta.Archive.Pages != 1 || meta.Archive.Done || meta.Archive.Oldest.ID != "gap" {
+		t.Fatal("did not checkpoint first page")
+	}
+	h.timeline("ann", "p1 t1 p2 t2 t3 gap p3 t4 t5 p4")
+	if e := h.sent(dm, "gap"); e.content.MsgType != event.MsgImage || e.sender != "@locket_ann:test" {
+		t.Fatal("incorrect archived media or author")
+	}
+	// More than one page arrived while the bridge was down.
+	remote.change(func() {
+		remote.archive = append([]oldMoment{
+			{id: "n3", author: "ann", at: 103}, {id: "n2", author: "ann", at: 102}, {id: "n1", author: "ann", at: 101},
+		}, remote.archive...)
+	})
+	h.check(h.lc.syncArchive(h.ctx, 2, -1, 0))
+	if !meta.Archive.Done || meta.Archive.Newest.ID != "n3" || meta.Archive.Oldest.ID != "old" {
+		t.Fatal("incomplete archive")
+	}
+	h.check(h.lc.syncArchive(h.ctx, 2, -1, 0))
+	h.timeline("ann", "old p1 t1 p2 t2 t3 gap p3 t4 t5 p4 n1 n2 n3")
+	h.timeline(BroadcastPortalID, "mine1 own mine2")
+	for _, batch := range h.matrix.batches {
+		if batch.SendNotification {
+			t.Fatal("history would notify")
+		}
+	}
+}
+
+func TestArchiveCreatesMomentOnlyDM(t *testing.T) {
+	remote := testHistory()
+	remote.archive = []oldMoment{{id: "first", author: "bob", at: 5}}
+	h := newHistoryBridge(t, remote)
+	err := h.lc.syncArchive(h.ctx, 3, -1, 0)
+	if errors.Is(err, errChatPending) {
+		h.settle("bob")
+		h.backfillAll("bob")
+		err = h.lc.syncArchive(h.ctx, 3, -1, 0)
+	}
+	h.check(err)
+	dm := h.settle("bob")
+	h.timeline("bob", "first")
+	if h.sent(dm, "first").sender != "@locket_bob:test" {
+		t.Fatal("wrong moment author")
 	}
 }

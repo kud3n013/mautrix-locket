@@ -21,7 +21,7 @@ go test -race ./...
 ./locketctl --help
 ```
 
-The test suite uses local HTTP and WebSocket servers, a temporary SQLite database, simulated Matrix uploads and real FFmpeg when installed. Fixtures reflect the reference implementations. No live Locket captures were available. Authentication, App Check enforcement, delivery and cursor behavior still need verification on a real account.
+The test suite uses local HTTP and WebSocket servers, a temporary SQLite database, simulated Matrix uploads and real FFmpeg when installed. The fixtures contain no private account data.
 
 ## Credentials and probes
 
@@ -95,6 +95,14 @@ backfill:
 
 `queue.max_batches` must be `-1`, or `queue.max_batches_override.dm` must be, as in the config from bbctl. Locket Broadcast follows `dm` unless you add a `broadcast` entry.
 
+### Historical moments
+
+On Beeper, the bridge reads your Locket archive in the background on connect and on `!locket sync`. Friends’ posts go to their DMs by default, including friends with no text history. In `feed` mode they go to Locket Feed. Existing bridged posts stay where they were. Your own posts appear in Locket Broadcast unless Locket identifies a single recipient. Importing history sends nothing to Locket.
+
+The archive uses the enabled backfill queue’s batch size (up to 250) and delay. Set `queue.max_batches_override.moments` to `-1` for full history, `0` to disable the archive, or a positive page limit across the account. It defaults to the DM limit. Large archives can take hours and transfer substantial media. The bridge saves its position after each successful page and checks for newer posts on reconnect. Check `Saved Locket archive progress` in the logs for cumulative entries scanned, including previously bridged posts, and the completion flag.
+
+### Starting the bridge
+
 Run `./mautrix-locket -c config.yaml` directly with the Firebase key in its environment. Do **not** generate a replacement registration with `-g` for Beeper. Check `bbctl whoami` for `sh-locket`. With this registration, the default bot is `@sh-locketbot:beeper.local` and the database is `sh-locket.db`. For a systemd user unit, use the name `mautrix-locket-bridge`. The local bridge-manager template was tested offline with placeholder values. Account registration and a running Beeper connection require separate verification.
 
 ## Standalone Matrix
@@ -109,7 +117,7 @@ Run `./mautrix-locket -c config.yaml` directly with the Firebase key in its envi
 Open a private management chat with the configured bot and run `!locket login`. Choose email and password or a Firebase refresh token. Apple or phone sign-in requires an existing refresh token from your own authorized session: the `refresh_token` that Firebase returned to an app or tool where you signed in (locketlam saves it as `refreshToken` in its session file). The bridge has no native SSO flow, and can't extract the token from the iOS app. Disconnecting stops local sync. It does not revoke the Firebase session remotely.
 
 * The first successful feed poll creates **Locket Broadcast** and records a baseline. To test inbound delivery, have a friend post a **new** captioned photo, then wait one poll. The default is 45 seconds. Values below 30 use the default. Restart with the same database and check for duplicates.
-* The bridge saves the feed position after Matrix records new posts. If an upload fails, check logs and media access. A persistent failure prevents the cursor advancing. Only HTTPS media from Firebase Storage is accepted. The client uses the newest canonical ID when no explicit sync token is returned. On a live account, Locket answered 304 to that ID and returned one moment per request, so the client asks again without the authors it has seen. If one friend posts several times within one poll interval, or while the bridge is off, only the last of those posts arrives.
+* The bridge saves the feed position after Matrix records new posts. If an upload fails, check logs and media access. A persistent failure prevents the cursor advancing. Only HTTPS media from Firebase Storage is accepted. The client uses the newest canonical ID when no explicit sync token is returned. On a live account, Locket answered 304 to that ID and returned one moment per request, so the client asks again without the authors it has seen. If one friend posts several times within one poll interval, the live feed can miss earlier posts. Reconnect or run `!locket sync` to check the archive for gaps.
 * `inbound_moments_mode` is `dm` (default) or `feed`. Your own moments always go to Locket Broadcast, except one that Locket reports as sent to a single friend, which goes to that DM. When upgrading, an existing Locket Feed room stays, and media sent there still goes to all friends.
 * Posts accept JPEG, PNG, WebP or MP4 up to 64 MiB subject to Matrix limits. FFmpeg encodes WebP images, extracts a poster frame and retries HEVC compression to get below 6 MiB. Shorten videos that still exceed the limit. Redacting your own moment deletes it on Locket. Deleting DMs is unsupported.
 * You can add several emojis to a moment or to a friend's message. Locket keeps one reaction per person on a DM, so the bridge sends your emojis as one string (`🔥🥰`) and updates it when you remove one. Removing a moment reaction only affects Matrix, since Locket has no such call. Locket doesn't allow reactions to your own DMs.

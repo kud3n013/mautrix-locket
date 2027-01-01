@@ -20,9 +20,16 @@ const chatSyncTimeout = 30 * time.Second
 // history and friends' profiles continue in the background after it returns. The
 // error is about the moment feed. Other failures are logged.
 func (lc *LocketClient) SyncAll(ctx context.Context) error {
+	// DMs and Broadcast are created concurrently and share the owner's
+	// ghost. Initialize it before either room starts reading its profile.
+	owner, err := lc.connector.br.GetGhostByID(ctx, networkid.UserID(lc.self))
+	if err != nil {
+		return err
+	}
+	owner.UpdateInfoIfNecessary(ctx, lc.userLogin, bridgev2.RemoteEventChatResync)
 	// Before the feed: a bridged moment would hide older missed DMs from backfill.
 	chatCtx, cancel := context.WithTimeout(ctx, chatSyncTimeout)
-	err := lc.syncChats(chatCtx)
+	err = lc.syncChats(chatCtx)
 	cancel()
 	if err != nil && ctx.Err() == nil {
 		lc.userLogin.Log.Err(err).Msg("Failed to sync Locket chats")
@@ -32,6 +39,10 @@ func (lc *LocketClient) SyncAll(ctx context.Context) error {
 	lc.syncMu.Unlock()
 	if err := lc.syncMoments(ctx); err != nil {
 		return err
+	}
+	select {
+	case lc.wakeArchive <- struct{}{}:
+	default:
 	}
 	select {
 	case lc.wakeFriends <- struct{}{}:

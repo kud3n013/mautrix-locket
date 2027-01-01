@@ -40,11 +40,12 @@ inbound_moments_mode: dm
 ffmpeg_path: ffmpeg`
 
 type UserLoginMetadata struct {
-	UID          string   `json:"uid"`
-	RefreshToken string   `json:"refresh_token"`
-	SyncToken    string   `json:"sync_token,omitempty"`
-	LastFetchMs  int64    `json:"last_fetch_ms,omitempty"`
-	BaselineIDs  []string `json:"baseline_ids,omitempty"`
+	Archive      archiveProgress `json:"archive,omitzero"`
+	UID          string          `json:"uid"`
+	RefreshToken string          `json:"refresh_token"`
+	SyncToken    string          `json:"sync_token,omitempty"`
+	LastFetchMs  int64           `json:"last_fetch_ms,omitempty"`
+	BaselineIDs  []string        `json:"baseline_ids,omitempty"`
 }
 
 type MessageMetadata struct {

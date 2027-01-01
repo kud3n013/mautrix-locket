@@ -33,6 +33,7 @@ type LocketClient struct {
 	syncMu        sync.Mutex // one feed sync at a time
 	nextOwnerSync time.Time  // under syncMu
 	chatsSynced   atomic.Bool
+	wakeArchive   chan struct{}
 	wakeFriends   chan struct{}
 	backfillSlots chan struct{}
 }
@@ -46,7 +47,7 @@ var (
 
 func newClient(connector *LocketConnector, login *bridgev2.UserLogin, s locket.Session) *LocketClient {
 	lc := &LocketClient{connector: connector, userLogin: login, self: s.UID, api: locket.NewClient(s), posted: map[string]bool{}, profiles: map[string]cachedProfile{},
-		wakeFriends: make(chan struct{}, 1), backfillSlots: make(chan struct{}, backfillWorkers)}
+		wakeArchive: make(chan struct{}, 1), wakeFriends: make(chan struct{}, 1), backfillSlots: make(chan struct{}, backfillWorkers)}
 	lc.api.OnRefresh = func(ctx context.Context, s locket.Session) error {
 		lc.saveMu.Lock()
 		defer lc.saveMu.Unlock()
@@ -119,6 +120,7 @@ func (lc *LocketClient) run(ctx context.Context) {
 			if !started {
 				started = true
 				wg.Go(func() { lc.syncFriendGhostsLoop(ctx) })
+				wg.Go(func() { lc.archiveLoop(ctx) })
 				wg.Go(func() {
 					report := func(err error) { login.Log.Warn().Err(err).Msg("Locket chat interrupted") }
 					for ctx.Err() == nil {
