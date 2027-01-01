@@ -37,6 +37,9 @@ type Client struct {
 	session                     Session
 	// Called under mu before returning a rotated session. Must not call back into Client.
 	OnRefresh func(context.Context, Session) error
+
+	convMu         sync.Mutex
+	conversationOf map[string]string // peer UID -> conversation ID
 }
 
 func NewClient(session Session) *Client {
@@ -67,10 +70,15 @@ func (c *Client) headers() http.Header {
 	return h
 }
 
+// HTTPError describes a rejected request. Error() is safe to log. Body is the
+// start of the raw response, which only locketctl shows, on the user's terminal.
 type HTTPError struct {
 	Status int
 	Code   string
+	Body   string
 }
+
+const maxErrorBody = 4 << 10
 
 func (e *HTTPError) Error() string { return fmt.Sprintf("Locket HTTP %d %s", e.Status, e.Code) }
 
@@ -91,7 +99,7 @@ func responseError(status int, body []byte) *HTTPError {
 	if strings.Contains(strings.ToLower(string(body)), "app check") || strings.Contains(strings.ToLower(string(body)), "appcheck") {
 		code = "App Check rejected"
 	}
-	return &HTTPError{status, code}
+	return &HTTPError{status, code, string(body[:min(len(body), maxErrorBody)])}
 }
 
 func readLimited(r io.Reader, limit int64) ([]byte, error) {
@@ -268,7 +276,11 @@ func (c *Client) call(ctx context.Context, method string, params object) (result
 		return result{}, fmt.Errorf("%s: %w", method, responseError(200, raw))
 	}
 	if present(r.Error) || present(r.Errors) || (r.Status != 0 && r.Status != 200 && !(method == "getLatestMomentV2" && r.Status == 304)) {
-		return result{}, fmt.Errorf("%s rejected (status %d)", method, r.Status)
+		status := r.Status
+		if status == 0 {
+			status = http.StatusOK
+		}
+		return result{}, fmt.Errorf("%s: %w", method, responseError(status, raw))
 	}
 	if r.Data == nil {
 		r.Data = raw

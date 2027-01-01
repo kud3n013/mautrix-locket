@@ -8,6 +8,7 @@ import (
 	"io"
 	"os"
 	"os/signal"
+	"strings"
 	"syscall"
 
 	"go.mau.fi/mautrix-locket/pkg/locket"
@@ -16,20 +17,31 @@ import (
 
 const usage = `Usage: locketctl <command>
   login
-  feed
+  feed [--fields]
+  reactions [--fields] MOMENT_ID
   watch-chat
   send-dm [--moment ID] FRIEND_UID TEXT
   post-image (--to FRIEND_UID | --all) [--caption TEXT] FILE
 
-Set LOCKET_FIREBASE_API_KEY and either LOCKET_REFRESH_TOKEN or LOCKET_EMAIL and LOCKET_PASSWORD.`
+Set LOCKET_FIREBASE_API_KEY and either LOCKET_REFRESH_TOKEN or LOCKET_EMAIL and LOCKET_PASSWORD.
+send-dm and post-image reach real people. --fields prints field names only, without content.`
 
 func main() {
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 	if err := run(ctx, os.Args[1:]); err != nil && !errors.Is(err, context.Canceled) && !errors.Is(err, flag.ErrHelp) {
-		fmt.Fprintln(os.Stderr, err)
+		fmt.Fprintln(os.Stderr, describe(err))
 		os.Exit(1)
 	}
+}
+
+// describe adds the exact rejection, which the bridge itself never logs.
+func describe(err error) string {
+	var he *locket.HTTPError
+	if !errors.As(err, &he) {
+		return err.Error()
+	}
+	return fmt.Sprintf("%v\nstatus: %d\nbody: %s", err, he.Status, he.Body)
 }
 
 func run(ctx context.Context, args []string) error {
@@ -41,10 +53,15 @@ func run(ctx context.Context, args []string) error {
 	f := flag.NewFlagSet(cmd, flag.ContinueOnError)
 	f.Usage = func() { fmt.Fprintln(os.Stderr, usage) }
 	var to, caption, moment, ffmpeg string
-	var all bool
+	var all, fields bool
 	n := 0
 	switch cmd {
-	case "login", "feed", "watch-chat":
+	case "login", "watch-chat":
+	case "feed", "reactions":
+		if cmd == "reactions" {
+			n = 1
+		}
+		f.BoolVar(&fields, "fields", false, "print field names only")
 	case "send-dm":
 		n = 2
 		f.StringVar(&moment, "moment", "", "linked moment ID")
@@ -81,7 +98,31 @@ func run(ctx context.Context, args []string) error {
 	switch cmd {
 	case "login":
 		fmt.Println("Authenticated as", s.UID)
+	case "reactions":
+		if fields {
+			names, err := api.MomentReactionFields(ctx, f.Arg(0))
+			if err != nil {
+				return err
+			}
+			fmt.Println(strings.Join(names, "\n"))
+			return nil
+		}
+		reactions, err := api.GetMomentReactions(ctx, f.Arg(0))
+		if err != nil {
+			return err
+		}
+		for _, r := range reactions {
+			fmt.Printf("%s %s x%d\n", r.UserUID, r.Emoji, r.Count)
+		}
 	case "feed":
+		if fields {
+			names, err := api.FeedFields(ctx)
+			if err != nil {
+				return err
+			}
+			fmt.Println(strings.Join(names, "\n"))
+			return nil
+		}
 		b, err := api.GetLatestMoments(ctx, "", 0)
 		if err != nil {
 			return err

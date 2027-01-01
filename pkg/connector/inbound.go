@@ -3,6 +3,7 @@ package connector
 import (
 	"context"
 	"errors"
+	"html"
 	"slices"
 	"strings"
 	"time"
@@ -21,16 +22,44 @@ func (lc *LocketClient) syncOnce(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
-	portal, err := lc.connector.br.GetPortalByKey(ctx, lc.key(FeedPortalID))
-	if err != nil {
-		return err
+	rooms := []networkid.PortalID{BroadcastPortalID}
+	if lc.connector.Config.InboundMomentsMode == InboundModeFeed {
+		rooms = append(rooms, FeedPortalID)
 	}
-	// Let bridgev2 request feed info only when it needs to create the room.
-	// Passing a partial ChatInfo without a member list triggers a second lookup.
-	if err = portal.CreateMatrixRoom(ctx, login, nil); err != nil {
-		return err
+	for _, room := range rooms {
+		portal, err := lc.connector.br.GetPortalByKey(ctx, lc.key(room))
+		if err != nil {
+			return err
+		}
+		// Let bridgev2 request the info only when it needs to create the room.
+		// Passing a partial ChatInfo without a member list triggers a second lookup.
+		if err = portal.CreateMatrixRoom(ctx, login, nil); err != nil {
+			return err
+		}
 	}
 	return lc.applyBatch(ctx, batch)
+}
+
+// momentPortal picks the room for a moment that arrived from Locket.
+func (lc *LocketClient) momentPortal(m locket.Moment) (networkid.PortalID, bool) {
+	switch {
+	case m.AuthorUID == lc.self && len(m.Recipients) == 1 && lc.validPeer(m.Recipients[0]):
+		return networkid.PortalID(m.Recipients[0]), true
+	case m.AuthorUID == lc.self:
+		return BroadcastPortalID, true
+	case !lc.validPeer(m.AuthorUID):
+		return "", false
+	case lc.connector.Config.InboundMomentsMode == InboundModeFeed:
+		return FeedPortalID, true
+	}
+	return networkid.PortalID(m.AuthorUID), true
+}
+
+// wasPosted waits for any post in progress, so its ID is known before the check.
+func (lc *LocketClient) wasPosted(id string) bool {
+	lc.postMu.Lock()
+	defer lc.postMu.Unlock()
+	return lc.posted[id]
 }
 
 func (lc *LocketClient) applyBatch(ctx context.Context, batch *locket.FeedBatch) error {
@@ -67,6 +96,10 @@ func (lc *LocketClient) applyBatch(ctx context.Context, batch *locket.FeedBatch)
 
 func (lc *LocketClient) queueMoment(ctx context.Context, m locket.Moment) error {
 	login := lc.userLogin
+	room, ok := lc.momentPortal(m)
+	if !ok || m.AuthorUID == lc.self && lc.wasPosted(m.ID) {
+		return nil
+	}
 	id := networkid.MessageID(m.ID)
 	messages := lc.connector.br.DB.Message
 	existing, err := messages.GetPartByID(ctx, login.ID, id, "")
@@ -75,7 +108,7 @@ func (lc *LocketClient) queueMoment(ctx context.Context, m locket.Moment) error 
 	}
 	done := make(chan struct{})
 	result := login.QueueRemoteEvent(&simplevent.Message[locket.Moment]{
-		EventMeta: simplevent.EventMeta{Type: bridgev2.RemoteEventMessage, PortalKey: lc.key(FeedPortalID), CreatePortal: true, Sender: lc.sender(m.AuthorUID), Timestamp: m.CreatedAt,
+		EventMeta: simplevent.EventMeta{Type: bridgev2.RemoteEventMessage, PortalKey: lc.key(room), CreatePortal: true, Sender: lc.sender(m.AuthorUID), Timestamp: m.CreatedAt,
 			PostHandleFunc: func(context.Context, *bridgev2.Portal) { close(done) }},
 		ID: id, Data: m, ConvertMessageFunc: lc.convertMoment,
 	})
@@ -122,32 +155,74 @@ func (lc *LocketClient) convertMoment(ctx context.Context, portal *bridgev2.Port
 	if content.Body == "" {
 		content.Body = name
 	}
-	meta := &MessageMetadata{MomentUID: m.ID, AuthorUID: m.AuthorUID}
+	meta := &MessageMetadata{MomentUID: m.ID, AuthorUID: m.AuthorUID, Caption: m.Caption, IsBroadcast: portal.ID == BroadcastPortalID}
 	return &bridgev2.ConvertedMessage{Parts: []*bridgev2.ConvertedMessagePart{{Type: event.EventMessage, Content: content, DBMetadata: meta, Extra: map[string]any{"fi.mau.locket.moment": meta}}}}, nil
 }
 
-func (lc *LocketClient) chatEvent(cm locket.ChatMessage) *simplevent.PreConvertedMessage {
+func (lc *LocketClient) chatEvent(cm locket.ChatMessage) *simplevent.Message[locket.ChatMessage] {
 	peer := cm.SenderUID
 	if peer == lc.self {
 		peer = cm.ReceiverUID
 	} else if cm.ReceiverUID != lc.self {
 		return nil
 	}
-	if !locket.ValidID(peer) || peer == lc.self || peer == string(FeedPortalID) || cm.ID == "" || cm.Body == "" {
+	if !lc.validPeer(peer) || cm.ID == "" || cm.Body == "" {
 		return nil
 	}
-	part := &bridgev2.ConvertedMessagePart{Type: event.EventMessage, Content: &event.MessageEventContent{MsgType: event.MsgText, Body: cm.Body}}
-	if cm.MomentUID != "" {
-		part.Extra = map[string]any{"fi.mau.locket.reply_moment": cm.MomentUID}
-	}
-	return &simplevent.PreConvertedMessage{
+	return &simplevent.Message[locket.ChatMessage]{
 		EventMeta: simplevent.EventMeta{
 			Type: bridgev2.RemoteEventMessage, PortalKey: lc.key(networkid.PortalID(peer)), CreatePortal: true,
 			Sender: lc.sender(cm.SenderUID), Timestamp: cm.Timestamp,
 		},
-		ID:   networkid.MessageID(cm.ID),
-		Data: &bridgev2.ConvertedMessage{Parts: []*bridgev2.ConvertedMessagePart{part}},
+		ID: networkid.MessageID(cm.ID), Data: cm, ConvertMessageFunc: lc.convertChat,
 	}
+}
+
+// convertChat shows which moment a comment belongs to: as a reply when the
+// moment is in the same room, otherwise as a quoted line above the text.
+func (lc *LocketClient) convertChat(ctx context.Context, portal *bridgev2.Portal, _ bridgev2.MatrixAPI, cm locket.ChatMessage) (*bridgev2.ConvertedMessage, error) {
+	content := &event.MessageEventContent{MsgType: event.MsgText, Body: cm.Body}
+	part := &bridgev2.ConvertedMessagePart{Type: event.EventMessage, Content: content}
+	converted := &bridgev2.ConvertedMessage{Parts: []*bridgev2.ConvertedMessagePart{part}}
+	if cm.MomentUID == "" {
+		return converted, nil
+	}
+	part.Extra = map[string]any{"fi.mau.locket.reply_moment": cm.MomentUID}
+	br := lc.connector.br
+	row, err := br.DB.Message.GetPartByID(ctx, lc.userLogin.ID, networkid.MessageID(cm.MomentUID), "")
+	if err != nil {
+		return nil, err
+	}
+	if row != nil && !row.HasFakeMXID() && (row.Room == portal.PortalKey || br.Config.CrossRoomReplies) {
+		converted.ReplyTo = &networkid.MessageOptionalPartID{MessageID: row.ID}
+		return converted, nil
+	}
+	label, link := "Locket moment", ""
+	if row != nil {
+		if meta, ok := row.Metadata.(*MessageMetadata); ok {
+			if meta.AuthorUID == lc.self {
+				label = "Your Locket"
+			}
+			if meta.Caption != "" {
+				label += ": " + meta.Caption
+			}
+		}
+		target, err := br.GetExistingPortalByKey(ctx, row.Room)
+		if err != nil {
+			return nil, err
+		}
+		if target != nil && target.MXID != "" && !row.HasFakeMXID() {
+			link = target.MXID.EventURI(row.MXID).MatrixToURL()
+		}
+	}
+	quote := event.TextToHTML(label)
+	if link != "" {
+		quote = `<a href="` + html.EscapeString(link) + `">` + quote + `</a>`
+	}
+	content.Format = event.FormatHTML
+	content.FormattedBody = "<blockquote>" + quote + "</blockquote>" + event.TextToHTML(cm.Body)
+	content.Body = "> " + strings.ReplaceAll(label, "\n", "\n> ") + "\n\n" + cm.Body
+	return converted, nil
 }
 
 func (lc *LocketClient) queueChat(cm locket.ChatMessage) {

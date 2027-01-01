@@ -5,15 +5,19 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"net/http"
 	"net/url"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
 	"time"
+
+	"github.com/rivo/uniseg"
 )
 
-func (c *Client) GetLatestMoments(ctx context.Context, syncToken string, lastFetchMs int64) (*FeedBatch, error) {
+func (c *Client) latest(ctx context.Context, syncToken string, lastFetchMs int64) (result, error) {
 	p := object{"should_count_missed_moments": true, "excluded_users": []string{}, "fetch_streak": false}
 	if syncToken != "" {
 		p["sync_token"] = syncToken
@@ -21,8 +25,12 @@ func (c *Client) GetLatestMoments(ctx context.Context, syncToken string, lastFet
 	if lastFetchMs > 0 {
 		p["last_fetch"] = int64Value(lastFetchMs)
 	}
+	return c.call(ctx, "getLatestMomentV2", p)
+}
+
+func (c *Client) GetLatestMoments(ctx context.Context, syncToken string, lastFetchMs int64) (*FeedBatch, error) {
 	batch := &FeedBatch{SyncToken: syncToken, LastFetch: time.Now().UnixMilli()}
-	r, err := c.call(ctx, "getLatestMomentV2", p)
+	r, err := c.latest(ctx, syncToken, lastFetchMs)
 	if err != nil {
 		return nil, err
 	}
@@ -42,6 +50,9 @@ func (c *Client) GetLatestMoments(ctx context.Context, syncToken string, lastFet
 			Text string `json:"alt_text"`
 			Kind string `json:"overlay_type"`
 		}
+		// Neither field is documented by the references, so tolerate any shape.
+		SentToAll  json.RawMessage `json:"sent_to_all"`
+		Recipients json.RawMessage `json:"recipients"`
 	}
 	if json.Unmarshal(r.Data, &rows) != nil || rows == nil {
 		return nil, errors.New("invalid moment feed")
@@ -53,6 +64,12 @@ func (c *Client) GetLatestMoments(ctx context.Context, syncToken string, lastFet
 		}
 		if row.Date.Seconds > 0 {
 			m.CreatedAt = time.Unix(row.Date.Seconds, row.Date.Nanos)
+		}
+		if string(row.SentToAll) != "true" {
+			var to []string
+			if json.Unmarshal(row.Recipients, &to) == nil {
+				m.Recipients = to
+			}
 		}
 		for _, ov := range row.Overlays {
 			if m.Caption == "" && ov.Kind == "caption" {
@@ -118,6 +135,89 @@ func (c *Client) ReactToMoment(ctx context.Context, id, emoji string) error {
 	}
 	_, err := c.call(ctx, "reactToMoment", object{"moment_uid": id, "reaction": emoji, "from_memory": false, "intensity": int64Value(0)})
 	return err
+}
+
+func (c *Client) momentReactionDocs(ctx context.Context, id string) ([]document, error) {
+	if !ValidID(id) {
+		return nil, errors.New("invalid moment ID")
+	}
+	q := url.Values{"pageSize": {"200"}}
+	var docs []document
+	for {
+		p, err := c.list(ctx, "moments/"+id+"/reactions", q)
+		if err != nil {
+			return nil, fmt.Errorf("moment reactions: %w", err)
+		}
+		docs = append(docs, p.Documents...)
+		if p.NextPageToken == "" {
+			return docs, nil
+		}
+		q.Set("pageToken", p.NextPageToken)
+	}
+}
+
+// GetMomentReactions totals the reactions per friend and emoji. Repeated taps
+// count whether Locket stores them as several documents or as one repeated string.
+func (c *Client) GetMomentReactions(ctx context.Context, momentUID string) ([]MomentReaction, error) {
+	docs, err := c.momentReactionDocs(ctx, momentUID)
+	if err != nil {
+		return nil, err
+	}
+	var out []MomentReaction
+	index := map[[2]string]int{}
+	for _, d := range docs {
+		user := d.Fields["user"].String
+		if !ValidID(user) {
+			continue
+		}
+		for g := uniseg.NewGraphemes(d.Fields["string"].String); g.Next(); {
+			key := [2]string{user, g.Str()}
+			i, ok := index[key]
+			if !ok {
+				i = len(out)
+				index[key] = i
+				out = append(out, MomentReaction{MomentUID: momentUID, UserUID: user, Emoji: g.Str()})
+			}
+			out[i].Count++
+		}
+	}
+	return out, nil
+}
+
+// FeedFields lists the field names in a feed response, without any values.
+func (c *Client) FeedFields(ctx context.Context) ([]string, error) {
+	r, err := c.latest(ctx, "", 0)
+	if err != nil {
+		return nil, err
+	}
+	var rows []map[string]json.RawMessage
+	if json.Unmarshal(r.Data, &rows) != nil {
+		return nil, errors.New("invalid moment feed")
+	}
+	return fieldNames(rows), nil
+}
+
+// MomentReactionFields lists the field names in a moment's reaction documents.
+func (c *Client) MomentReactionFields(ctx context.Context, momentUID string) ([]string, error) {
+	docs, err := c.momentReactionDocs(ctx, momentUID)
+	if err != nil {
+		return nil, err
+	}
+	rows := make([]map[string]field, len(docs))
+	for i, d := range docs {
+		rows[i] = d.Fields
+	}
+	return fieldNames(rows), nil
+}
+
+func fieldNames[T any](rows []map[string]T) []string {
+	names := map[string]bool{}
+	for _, row := range rows {
+		for name := range row {
+			names[name] = true
+		}
+	}
+	return slices.Sorted(maps.Keys(names))
 }
 
 func (c *Client) DeleteMoment(ctx context.Context, id string) error {

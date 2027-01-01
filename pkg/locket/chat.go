@@ -47,6 +47,59 @@ func (c *Client) SendChatMessage(ctx context.Context, receiver, body, moment str
 	return token, nil
 }
 
+// conversationWith returns the conversation ID that reaction calls need.
+func (c *Client) conversationWith(ctx context.Context, peer string) (string, error) {
+	c.convMu.Lock()
+	defer c.convMu.Unlock()
+	if id := c.conversationOf[peer]; id != "" {
+		return id, nil
+	}
+	s, err := c.valid(ctx, "")
+	if err != nil {
+		return "", err
+	}
+	peers, err := c.conversations(ctx, s.UID)
+	if err != nil {
+		return "", err
+	}
+	c.conversationOf = make(map[string]string, len(peers))
+	for id, uid := range peers {
+		c.conversationOf[uid] = id
+	}
+	if id := c.conversationOf[peer]; id != "" {
+		return id, nil
+	}
+	return "", errors.New("no Locket conversation with this friend")
+}
+
+// SendChatReaction sets the account's reaction on a friend's message. Locket
+// keeps one reaction per person, which may hold several emojis ("🔥🥰").
+func (c *Client) SendChatReaction(ctx context.Context, peerUID, messageID, emoji string) error {
+	if !ValidID(peerUID) || !ValidID(messageID) || emoji == "" {
+		return errors.New("invalid reaction")
+	}
+	conv, err := c.conversationWith(ctx, peerUID)
+	if err != nil {
+		return err
+	}
+	_, err = c.call(ctx, "sendChatMessageReaction", object{"conversation_id": conv, "message_id": messageID, "emoji": emoji})
+	return err
+}
+
+// RemoveChatReaction clears the account's whole reaction. The endpoint takes no
+// emoji, so to drop one of several, call SendChatReaction with the others.
+func (c *Client) RemoveChatReaction(ctx context.Context, peerUID, messageID, _ string) error {
+	if !ValidID(peerUID) || !ValidID(messageID) {
+		return errors.New("invalid reaction")
+	}
+	conv, err := c.conversationWith(ctx, peerUID)
+	if err != nil {
+		return err
+	}
+	_, err = c.call(ctx, "removeChatMessageReaction", object{"conversation_id": conv, "message_id": messageID})
+	return err
+}
+
 const firestore = "https://firestore.googleapis.com/v1/projects/locket-4252a/databases/(default)/documents/"
 
 type field struct {

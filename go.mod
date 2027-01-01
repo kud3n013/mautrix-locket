@@ -5,6 +5,8 @@ go 1.27.5
 require (
 	github.com/coder/websocket v1.8.17
 	github.com/mattn/go-sqlite3 v1.14.55
+	github.com/rivo/uniseg v0.4.7
+	github.com/rs/zerolog v1.35.1
 	go.mau.fi/util v0.12.0
 	maunium.net/go/mautrix v0.34.0
 )
@@ -17,7 +19,6 @@ require (
 	github.com/mattn/go-isatty v0.0.20 // indirect
 	github.com/petermattis/goid v0.0.0-20261216001037-62aa10022a66 // indirect
 	github.com/rs/xid v1.6.0 // indirect
-	github.com/rs/zerolog v1.35.1 // indirect
 	github.com/skip2/go-qrcode v0.0.0-20200617195104-da1b6568686e // indirect
 	github.com/tidwall/gjson v1.21.3 // indirect
 	github.com/tidwall/match v1.2.0 // indirect
