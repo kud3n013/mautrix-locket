@@ -38,6 +38,9 @@ type Client struct {
 	// Called under mu before returning a rotated session. Must not call back into Client.
 	OnRefresh func(context.Context, Session) error
 
+	friendsMu      sync.Mutex
+	friends        []UserProfile
+	friendsExpire  time.Time
 	convMu         sync.Mutex
 	conversationOf map[string]string // peer UID -> conversation ID
 }

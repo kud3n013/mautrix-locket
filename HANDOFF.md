@@ -53,6 +53,11 @@ Everything below is tested against local fakes only. **Nothing has been verified
 * `fetchUserV2` is used for both friends and the owner. As in `locketlam`, the owner's email and current photo come from a second call, Firebase `accounts:lookup`.
 * `Avatar.ID` is a hash of the image, not of its URL. Locket stores a profile picture at a fixed path and replaces it in place, so a URL hash without the query would miss new pictures, and one with it would change whenever the token does.
 
+### Contacts (`pkg/connector/contacts.go`, `pkg/locket/friends.go`)
+* `GetFriends` lists Firestore `users/{uid}/friends`, then calls `fetchUserV2` for each friend, as `locketlam` does. It is cached for 12 minutes, or 1 minute if a profile is missing.
+* `ResolveIdentifier` checks friends first, then the public invite page (username) or `fetchUserV2` (UID).
+* `syncFriendGhosts` runs in the background after the first successful sync and never creates rooms. It downloads each picture once per start and uploads only changed ones. `GetContactList` downloads no pictures.
+
 ### Live checks for Task 1
 See the README for the commands.
 1. **Blocker:** `send-dm` and `post-image --to` succeed without an App Attest token. If Firebase App Check rejects them, stop and report the exact HTTP status and body.
@@ -60,6 +65,7 @@ See the README for the commands.
 3. `reactions --fields`: how are repeated taps stored? The bridge counts documents and repeated emojis in one string. An intensity field would need a code change.
 4. React to a DM with two emojis. The bridge assumes a second call replaces the first one.
 5. Run `TestLiveOwnProfile`: does `fetchUserV2` return the owner, and does `accounts:lookup` return the email and photo?
+6. Run `TestLiveFriends`: is `users/{uid}/friends` readable, and does the count match the app?
 
 ## 6. Definition of done
 

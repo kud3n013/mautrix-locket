@@ -32,11 +32,8 @@ type cachedProfile struct {
 
 func (lc *LocketClient) GetUserInfo(ctx context.Context, ghost *bridgev2.Ghost) (*bridgev2.UserInfo, error) {
 	uid := string(ghost.ID)
-	lc.profilesMu.Lock()
-	cached := lc.profiles[uid]
-	lc.profilesMu.Unlock()
-	if time.Now().Before(cached.expires) {
-		return cached.info, nil
+	if info := lc.freshUserInfo(uid); info != nil {
+		return info, nil
 	}
 	var p *locket.UserProfile
 	var err error
@@ -51,8 +48,25 @@ func (lc *LocketClient) GetUserInfo(ctx context.Context, ghost *bridgev2.Ghost) 
 	return lc.userInfo(ctx, ghost, p), nil
 }
 
-// userInfo converts a friend's or the owner's profile. The ghost may be nil.
-func (lc *LocketClient) userInfo(ctx context.Context, ghost *bridgev2.Ghost, p *locket.UserProfile) *bridgev2.UserInfo {
+func (lc *LocketClient) freshUserInfo(uid string) *bridgev2.UserInfo {
+	lc.profilesMu.Lock()
+	defer lc.profilesMu.Unlock()
+	if cached := lc.profiles[uid]; time.Now().Before(cached.expires) {
+		return cached.info
+	}
+	return nil
+}
+
+// cachedUserInfo is userInfo without a repeated avatar download.
+func (lc *LocketClient) cachedUserInfo(ctx context.Context, ghost *bridgev2.Ghost, p *locket.UserProfile) *bridgev2.UserInfo {
+	if info := lc.freshUserInfo(p.UID); info != nil {
+		return info
+	}
+	return lc.userInfo(ctx, ghost, p)
+}
+
+// basicUserInfo converts everything except the avatar.
+func basicUserInfo(p *locket.UserProfile) *bridgev2.UserInfo {
 	name := strings.TrimSpace(p.FirstName + " " + p.LastName)
 	if name == "" {
 		name = p.Username
@@ -66,7 +80,12 @@ func (lc *LocketClient) userInfo(ctx context.Context, ghost *bridgev2.Ghost, p *
 		info.Identifiers = append(info.Identifiers, "locket-username:"+p.Username)
 	}
 	info.Identifiers = append(info.Identifiers, "locket:"+p.UID)
+	return info
+}
 
+// userInfo converts a friend's or the owner's profile. The ghost may be nil.
+func (lc *LocketClient) userInfo(ctx context.Context, ghost *bridgev2.Ghost, p *locket.UserProfile) *bridgev2.UserInfo {
+	info := basicUserInfo(p)
 	ttl := profileTTL
 	if p.AvatarURL != "" {
 		avatar, err := lc.avatar(ctx, ghost, p.AvatarURL)

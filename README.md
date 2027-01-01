@@ -41,10 +41,11 @@ Use a private shell without tracing. For CLI probes only, set either `LOCKET_EMA
 ./locketctl feed --fields
 LOCKET_LIVE=1 go test -count=1 -run '^TestLiveLoginAndFeed$' ./pkg/locket
 LOCKET_LIVE=1 go test -count=1 -v -run '^TestLiveOwnProfile$' ./pkg/locket
+LOCKET_LIVE=1 go test -count=1 -v -run '^TestLiveFriends$' ./pkg/locket
 ./locketctl watch-chat
 ```
 
-The first live test logs in, refreshes the session and requests the feed twice. The second reports which fields of your own profile were found, without printing them. Use Ctrl-C to stop watching chat. The following commands **send real messages or posts**. Use only a designated test recipient. The image command requires either `--to` or an explicit `--all`.
+The first live test logs in, refreshes the session and requests the feed twice. The second reports which fields of your own profile were found, without printing them. The third prints only how many friends were found. Use Ctrl-C to stop watching chat. The following commands **send real messages or posts**. Use only a designated test recipient. The image command requires either `--to` or an explicit `--all`.
 
 ```sh
 ./locketctl send-dm FRIEND_UID 'Test DM'
@@ -100,7 +101,7 @@ Open a private management chat with the configured bot and run `!locket login`. 
 * Reaction summaries cover broadcasts from the last 24 hours. Reactions to a photo you sent to one friend, and friends' reactions to your DMs, are not bridged.
 * A friend's comment on your broadcast arrives in their DM, with a link to the moment.
 * Names and avatars come from Locket profiles. A friend's change shows up with their next event, up to 20 minutes late. Your own name, username, email and picture appear on the account in Beeper, and refresh on connect and every 30 minutes.
-* Start a text DM with `!locket start-chat @username` or `!locket start-chat uid:FRIEND_UID`. Public username lookup depends on the invite page. Conversations are discovered every 45 seconds. Each peer gets a WebSocket. A frame prompts a Firestore read because the reference leaves frame contents unspecified. The client also checks for missed messages on socket reconnect. It starts at process login time and does not backfill old DMs or recover messages from before a process restart. If chat is silent, check Firestore access and WebSocket errors independently of feed status.
+* Start a text DM from Beeper's contact list, or with `!locket start-chat USERNAME_OR_UID`. Friends are found through your friend list. Looking up anyone else by username depends on their public invite page. Friends' names and pictures load in the background after startup, without creating rooms. Conversations are discovered every 45 seconds. Each peer gets a WebSocket. A frame prompts a Firestore read because the reference leaves frame contents unspecified. The client also checks for missed messages on socket reconnect. It starts at process login time and does not backfill old DMs or recover messages from before a process restart. If chat is silent, check Firestore access and WebSocket errors independently of feed status.
 * For a live smoke test, verify a new photo, its caption, a text reply, an emoji reaction, both DM directions and a restart. Confirm the audience before testing a Matrix feed upload. A test account with only consenting contacts is recommended.
 
 ## References
