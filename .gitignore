@@ -1,4 +1,4 @@
-/locketbridge
+/mautrix-locket
 /locketctl
 *.db*
 *.yaml

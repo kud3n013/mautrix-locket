@@ -4,11 +4,17 @@ import (
 	"context"
 	"fmt"
 
-	"github.com/youruser/locketbridge/pkg/locket"
+	"go.mau.fi/mautrix-locket/pkg/locket"
 	"go.mau.fi/util/l10n"
 	"maunium.net/go/mautrix/bridgev2"
 	"maunium.net/go/mautrix/bridgev2/database"
 	"maunium.net/go/mautrix/bridgev2/networkid"
+)
+
+const (
+	LoginStepIDRefreshToken = "fi.mau.locket.enter_token"
+	LoginStepIDCredentials  = "fi.mau.locket.enter_credentials"
+	LoginStepIDComplete     = "fi.mau.locket.complete"
 )
 
 type LocketLogin struct {
@@ -20,10 +26,10 @@ type LocketLogin struct {
 var _ bridgev2.LoginProcessUserInput = (*LocketLogin)(nil)
 
 func (ll *LocketLogin) Start(ctx context.Context) (*bridgev2.LoginStep, error) {
-	if ll.FlowID == FlowToken {
+	if ll.FlowID == LoginFlowIDRefreshToken {
 		return &bridgev2.LoginStep{
 			Type:         bridgev2.LoginStepTypeUserInput,
-			StepID:       "locket.enter_token",
+			StepID:       LoginStepIDRefreshToken,
 			Instructions: l10n.Unlocalized("Enter your Locket Firebase refresh token."),
 			UserInputParams: &bridgev2.LoginUserInputParams{
 				Fields: []bridgev2.LoginInputDataField{
@@ -35,7 +41,7 @@ func (ll *LocketLogin) Start(ctx context.Context) (*bridgev2.LoginStep, error) {
 
 	return &bridgev2.LoginStep{
 		Type:         bridgev2.LoginStepTypeUserInput,
-		StepID:       "locket.enter_credentials",
+		StepID:       LoginStepIDCredentials,
 		Instructions: l10n.Unlocalized("Enter your Locket email and password."),
 		UserInputParams: &bridgev2.LoginUserInputParams{
 			Fields: []bridgev2.LoginInputDataField{
@@ -52,7 +58,7 @@ func (ll *LocketLogin) SubmitUserInput(ctx context.Context, input map[string]str
 		err  error
 	)
 
-	if ll.FlowID == FlowToken {
+	if ll.FlowID == LoginFlowIDRefreshToken {
 		api := locket.NewClient(locket.Session{RefreshToken: input["refresh_token"]})
 		sess, err = api.RefreshSession(ctx)
 	} else {
@@ -81,7 +87,7 @@ func (ll *LocketLogin) SubmitUserInput(ctx context.Context, input map[string]str
 
 	return &bridgev2.LoginStep{
 		Type:         bridgev2.LoginStepTypeComplete,
-		StepID:       "locket.complete",
+		StepID:       LoginStepIDComplete,
 		Instructions: l10n.Unlocalized("Logged into Locket."),
 		CompleteParams: &bridgev2.LoginCompleteParams{
 			UserLoginID: ul.ID,

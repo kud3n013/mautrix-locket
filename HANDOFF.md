@@ -1,4 +1,4 @@
-# HANDOFF.md — `locketbridge` (Matrix / Beeper `bridgev2` Bridge for Locket Camera)
+# HANDOFF.md — `mautrix-locket` (Matrix / Beeper `bridgev2` Bridge for Locket Camera)
 
 ## 1. Objective
 Finish building a self-hostable Matrix/Beeper bridge for **Locket Camera** in Go using `maunium.net/go/mautrix/bridgev2`, compatible with `beeper/bridge-manager` (`bbctl`) and standalone Matrix homeservers.
@@ -11,12 +11,12 @@ Clone these into `/tmp/refs/` (outside this repo) before writing protocol code. 
 
 ## 3. Repository Bootstrap & Verification Commands
 ```bash
-go mod init [github.com/youruser/locketbridge](https://github.com/youruser/locketbridge)
+go mod init go.mau.fi/mautrix-locket
 go get maunium.net/go/mautrix@latest
 go get go.mau.fi/util@latest
-go get [github.com/gorilla/websocket@latest](https://github.com/gorilla/websocket@latest)   # or nhooyr.io/websocket / coder/websocket
+go get github.com/coder/websocket@latest
 go mod tidy
-go build ./cmd/locketbridge
+go build ./cmd/mautrix-locket
 
 ```
 
@@ -72,13 +72,13 @@ go build ./cmd/locketbridge
 
 ### Task 5 — `bbctl` End-to-End Integration
 
-1. Build binary: `go build -o locketbridge ./cmd/locketbridge`.
-2. Test config generation: `./locketbridge -e -c config.yaml`.
+1. Build binary: `go build -o mautrix-locket ./cmd/mautrix-locket`.
+2. Test config generation: `./mautrix-locket -e -c config.yaml`.
 3. Verify `bbctl` compatibility:
 ```bash
 bbctl config --type bridgev2 sh-locket
 # Merge the `network:` block into config.yaml
-./locketbridge -c config.yaml
+./mautrix-locket -c config.yaml
 
 ```
 
@@ -88,6 +88,6 @@ bbctl config --type bridgev2 sh-locket
 ## 6. Definition of Done
 
 * [ ] `go test ./...` and `go vet ./...` pass cleanly.
-* [ ] `go build ./cmd/locketbridge` compiles with zero warnings against current `mautrix/go`.
+* [ ] `go build ./cmd/mautrix-locket` compiles with zero warnings against current `mautrix/go`.
 * [ ] Live smoke test confirms: login (email + refresh token), inbound moment with image/caption in `Locket Feed`, outbound image moment from Matrix, reaction bridging, and bidirectional 1:1 DM via `wss_v2/chat`.
 * [ ] Restarting the bridge preserves `SyncToken` and produces zero duplicate moments.

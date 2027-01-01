@@ -4,7 +4,7 @@ import (
 	"context"
 	"errors"
 
-	"github.com/youruser/locketbridge/pkg/locket"
+	"go.mau.fi/mautrix-locket/pkg/locket"
 	"go.mau.fi/util/configupgrade"
 	"go.mau.fi/util/l10n"
 	"maunium.net/go/mautrix/bridgev2"
@@ -13,9 +13,9 @@ import (
 )
 
 const (
-	FeedPortalID networkid.PortalID = "feed"
-	FlowEmail    string             = "email"
-	FlowToken    string             = "refresh_token"
+	FeedPortalID            networkid.PortalID = "feed"
+	LoginFlowIDEmail        string             = "email"
+	LoginFlowIDRefreshToken string             = "refresh_token"
 )
 
 type Config struct {
@@ -61,7 +61,7 @@ func (lc *LocketConnector) GetName() bridgev2.BridgeName {
 		DisplayName:          "Locket",
 		NetworkURL:           "https://locketcamera.com",
 		NetworkID:            "locket",
-		BeeperBridgeType:     "github.com/youruser/locketbridge",
+		BeeperBridgeType:     "locket",
 		DefaultCommandPrefix: "!locket",
 		DefaultPort:          29349,
 	}
@@ -94,18 +94,18 @@ func (lc *LocketConnector) GetLoginFlows() []bridgev2.LoginFlow {
 		{
 			Name:        l10n.Unlocalized("Email & Password"),
 			Description: l10n.Unlocalized("Log in with your Locket email and password."),
-			ID:          FlowEmail,
+			ID:          LoginFlowIDEmail,
 		},
 		{
 			Name:        l10n.Unlocalized("Firebase Refresh Token"),
 			Description: l10n.Unlocalized("Log in with a Firebase refresh token (for Apple/Phone SSO accounts)."),
-			ID:          FlowToken,
+			ID:          LoginFlowIDRefreshToken,
 		},
 	}
 }
 
 func (lc *LocketConnector) CreateLogin(ctx context.Context, user *bridgev2.User, flowID string) (bridgev2.LoginProcess, error) {
-	if flowID != FlowEmail && flowID != FlowToken {
+	if flowID != LoginFlowIDEmail && flowID != LoginFlowIDRefreshToken {
 		return nil, errors.New("unsupported login flow")
 	}
 	return &LocketLogin{User: user, Connector: lc, FlowID: flowID}, nil

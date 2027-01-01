@@ -10,7 +10,7 @@ import (
 	"path/filepath"
 	"testing"
 
-	"github.com/youruser/locketbridge/pkg/locket"
+	"go.mau.fi/mautrix-locket/pkg/locket"
 )
 
 func TestConvert(t *testing.T) {

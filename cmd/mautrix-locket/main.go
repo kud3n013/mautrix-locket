@@ -1,7 +1,7 @@
 package main
 
 import (
-	"github.com/youruser/locketbridge/pkg/connector"
+	"go.mau.fi/mautrix-locket/pkg/connector"
 	"maunium.net/go/mautrix/bridgev2/matrix/mxmain"
 )
 
@@ -13,9 +13,8 @@ var (
 
 func main() {
 	m := mxmain.BridgeMain{
-		Name:        "locketbridge",
-		Description: "A Matrix-Locket bridge built on mautrix bridgev2",
-		URL:         "https://github.com/youruser/locketbridge",
+		Name:        "mautrix-locket",
+		Description: "A Matrix-Locket puppeting bridge.",
 		Version:     "0.1.0",
 		Connector:   &connector.LocketConnector{},
 	}

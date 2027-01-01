@@ -10,8 +10,8 @@ import (
 	"os/signal"
 	"syscall"
 
-	"github.com/youruser/locketbridge/pkg/locket"
-	"github.com/youruser/locketbridge/pkg/media"
+	"go.mau.fi/mautrix-locket/pkg/locket"
+	"go.mau.fi/mautrix-locket/pkg/media"
 )
 
 const usage = `Usage: locketctl <command>

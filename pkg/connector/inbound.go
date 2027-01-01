@@ -7,7 +7,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/youruser/locketbridge/pkg/locket"
+	"go.mau.fi/mautrix-locket/pkg/locket"
 	"maunium.net/go/mautrix/bridgev2"
 	"maunium.net/go/mautrix/bridgev2/networkid"
 	"maunium.net/go/mautrix/bridgev2/simplevent"
@@ -125,7 +125,7 @@ func (lc *LocketClient) convertMoment(ctx context.Context, portal *bridgev2.Port
 		content.Body = name
 	}
 	meta := &MessageMetadata{MomentUID: m.ID, AuthorUID: m.AuthorUID}
-	return &bridgev2.ConvertedMessage{Parts: []*bridgev2.ConvertedMessagePart{{Type: event.EventMessage, Content: content, DBMetadata: meta, Extra: map[string]any{"com.locketbridge.moment": meta}}}}, nil
+	return &bridgev2.ConvertedMessage{Parts: []*bridgev2.ConvertedMessagePart{{Type: event.EventMessage, Content: content, DBMetadata: meta, Extra: map[string]any{"fi.mau.locket.moment": meta}}}}, nil
 }
 
 func (lc *LocketClient) chatEvent(cm locket.ChatMessage) *simplevent.PreConvertedMessage {
@@ -140,7 +140,7 @@ func (lc *LocketClient) chatEvent(cm locket.ChatMessage) *simplevent.PreConverte
 	}
 	part := &bridgev2.ConvertedMessagePart{Type: event.EventMessage, Content: &event.MessageEventContent{MsgType: event.MsgText, Body: cm.Body}}
 	if cm.MomentUID != "" {
-		part.Extra = map[string]any{"com.locketbridge.reply_moment": cm.MomentUID}
+		part.Extra = map[string]any{"fi.mau.locket.reply_moment": cm.MomentUID}
 	}
 	return &simplevent.PreConvertedMessage{
 		EventMeta: simplevent.EventMeta{

@@ -1,6 +1,6 @@
-# locketbridge
+# mautrix-locket
 
-An experimental Go bridge between Locket Camera and Matrix or Beeper, using mautrix bridgev2 v0.34.0. The CLI and bridge share the same Locket client.
+`mautrix-locket` is an experimental Go bridge between Locket Camera and Matrix or Beeper, using mautrix bridgev2 v0.34.0. The bridge and its `locketctl` CLI share the Locket client in the `go.mau.fi/mautrix-locket` module.
 
 **Posting a standalone image or video in Locket Feed sends it to all your Locket friends.** A text reply to a moment sends a private Locket DM to its author with the original moment attached. The text remains visible in your Matrix feed. Keep that room private.
 
@@ -13,7 +13,7 @@ umask 077
 ./build.sh
 make check
 go test -race ./...
-./locketbridge -e -c config.example.yaml
+./mautrix-locket -e -c config.example.yaml
 ./locketctl --help
 ```
 
@@ -65,14 +65,14 @@ network:
     ffmpeg_path: ffmpeg
 ```
 
-Run `./locketbridge -c config.yaml` directly with the Firebase key in its environment. Do **not** generate a replacement registration with `-g` for Beeper. Check `bbctl whoami` for `sh-locket`. The local bridge-manager template was tested offline with placeholder values. Account registration and a running Beeper connection require separate verification.
+Run `./mautrix-locket -c config.yaml` directly with the Firebase key in its environment. Do **not** generate a replacement registration with `-g` for Beeper. Check `bbctl whoami` for `sh-locket`. With this registration, the default bot is `@sh-locketbot:beeper.local` and the database is `sh-locket.db`. For a systemd user unit, use the name `mautrix-locket-bridge`. The local bridge-manager template was tested offline with placeholder values. Account registration and a running Beeper connection require separate verification.
 
 ## Standalone Matrix
 
-1. Generate a new config with `umask 077` and `./locketbridge -e -c config.yaml`.
+1. Generate a new config with `umask 077` and `./mautrix-locket -e -c config.yaml`.
 2. Set `homeserver.address`, `homeserver.domain`, the reachable appservice address and bind settings. Replace the example permissions with your Matrix ID as admin. Set `bridge.split_portals: true` on a fresh install to isolate accounts.
 3. Configure PostgreSQL or use `database.type: sqlite3-fk-wal` with `database.uri: file:locket.db?_txlock=immediate`.
-4. Run `./locketbridge -g -c config.yaml -r registration.yaml`. Install that registration on your homeserver, reload its configuration, and run `./locketbridge -c config.yaml`.
+4. Run `./mautrix-locket -g -c config.yaml -r registration.yaml`. Install that registration on your homeserver, reload its configuration, and run `./mautrix-locket -c config.yaml`.
 
 ## Login and behavior
 
@@ -86,4 +86,4 @@ Open a private management chat with the configured bot and run `!locket login`. 
 
 ## References
 
-The protocol implementation follows [locketlam](https://github.com/leanhminh2104/locketlam/tree/9becbe5) (see [MIT notice](LICENSE.locketlam)), [Locket_API](https://github.com/Epchannel/Locket_API/tree/244c33f), the [Firebase Auth REST API](https://firebase.google.com/docs/reference/rest/auth) and [Firestore document listing](https://firebase.google.com/docs/firestore/reference/rest/v1/projects.databases.documents/list). Connector patterns follow [mautrix-twilio](https://github.com/mautrix/twilio/tree/18579cd). The module path in the supplied scaffold remains a placeholder. This repository is independent of the Zalo bridge.
+The protocol implementation follows [locketlam](https://github.com/leanhminh2104/locketlam/tree/9becbe5) (see [MIT notice](LICENSE.locketlam)), [Locket_API](https://github.com/Epchannel/Locket_API/tree/244c33f), the [Firebase Auth REST API](https://firebase.google.com/docs/reference/rest/auth) and [Firestore document listing](https://firebase.google.com/docs/firestore/reference/rest/v1/projects.databases.documents/list). Connector patterns follow [mautrix-twilio](https://github.com/mautrix/twilio/tree/18579cd). This repository is independent of the Zalo bridge.

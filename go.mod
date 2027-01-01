@@ -1,4 +1,4 @@
-module github.com/youruser/locketbridge
+module go.mau.fi/mautrix-locket
 
 go 1.27.5
 

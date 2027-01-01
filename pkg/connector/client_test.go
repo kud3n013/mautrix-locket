@@ -14,7 +14,7 @@ import (
 	"time"
 
 	_ "github.com/mattn/go-sqlite3"
-	"github.com/youruser/locketbridge/pkg/locket"
+	"go.mau.fi/mautrix-locket/pkg/locket"
 	"go.mau.fi/util/dbutil"
 	"maunium.net/go/mautrix/bridgev2"
 	"maunium.net/go/mautrix/bridgev2/database"
@@ -22,6 +22,13 @@ import (
 	"maunium.net/go/mautrix/event"
 	"maunium.net/go/mautrix/id"
 )
+
+func TestGetName(t *testing.T) {
+	name := (&LocketConnector{}).GetName()
+	if name.DisplayName != "Locket" || name.NetworkID != "locket" || name.BeeperBridgeType != "locket" || name.DefaultCommandPrefix != "!locket" {
+		t.Fatalf("unexpected Locket identity: %+v", name)
+	}
+}
 
 func TestLoginFlows(t *testing.T) {
 	lc := &LocketConnector{}
@@ -34,11 +41,14 @@ func TestLoginFlows(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
+		if !strings.HasPrefix(step.StepID, "fi.mau.locket.") {
+			t.Fatalf("unexpected login step ID: %q", step.StepID)
+		}
 		fields := step.UserInputParams.Fields
 		if fields[len(fields)-1].Type != bridgev2.LoginInputFieldTypePassword {
 			t.Fatal("unmasked credential field")
 		}
-		if (flow.ID == FlowToken) != (fields[0].ID == "refresh_token") {
+		if (flow.ID == LoginFlowIDRefreshToken) != (fields[0].ID == "refresh_token") {
 			t.Error("wrong login field")
 		}
 	}

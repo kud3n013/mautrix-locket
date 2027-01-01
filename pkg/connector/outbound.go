@@ -4,8 +4,8 @@ import (
 	"context"
 	"errors"
 
-	"github.com/youruser/locketbridge/pkg/locket"
-	"github.com/youruser/locketbridge/pkg/media"
+	"go.mau.fi/mautrix-locket/pkg/locket"
+	"go.mau.fi/mautrix-locket/pkg/media"
 	"maunium.net/go/mautrix/bridgev2"
 	"maunium.net/go/mautrix/bridgev2/database"
 	"maunium.net/go/mautrix/bridgev2/networkid"
