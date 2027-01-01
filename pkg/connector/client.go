@@ -79,6 +79,7 @@ func (lc *LocketClient) run(ctx context.Context) {
 	}
 	login.BridgeState.Send(status.BridgeState{StateEvent: status.StateConnecting})
 	started := false
+	var nextOwnerSync time.Time
 	var wg sync.WaitGroup
 	defer wg.Wait()
 	ctx, cancel := context.WithCancel(ctx)
@@ -99,6 +100,13 @@ func (lc *LocketClient) run(ctx context.Context) {
 			login.BridgeState.Send(status.BridgeState{StateEvent: status.StateTransientDisconnect, Error: "locket-sync-failed"})
 		} else {
 			lc.invalid.Store(false)
+			// Before the connected state, which carries the profile to Beeper.
+			if now := time.Now(); !now.Before(nextOwnerSync) {
+				nextOwnerSync = now.Add(ownerSyncRetry)
+				if lc.syncOwnerProfile(ctx) {
+					nextOwnerSync = now.Add(ownerSyncInterval)
+				}
+			}
 			lc.syncReactions(ctx)
 			login.BridgeState.Send(status.BridgeState{StateEvent: status.StateConnected})
 			if !started {

@@ -14,7 +14,11 @@ type UserProfile struct {
 	Username  string `json:"username"`
 	FirstName string `json:"first_name"`
 	LastName  string `json:"last_name"`
+	Email     string `json:"email,omitempty"` // own account only
 	AvatarURL string `json:"profile_picture_url"`
+	// Partial is set on the own profile when Firebase account details could not
+	// be fetched, so an empty Email or AvatarURL does not mean it was removed.
+	Partial bool `json:"-"`
 }
 
 type Moment struct {

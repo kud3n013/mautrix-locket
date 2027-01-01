@@ -96,7 +96,11 @@ func (lc *LocketConnector) GetBridgeInfoVersion() (info, capabilities int) {
 }
 
 func (lc *LocketConnector) GetCapabilities() *bridgev2.NetworkGeneralCapabilities {
-	return &bridgev2.NetworkGeneralCapabilities{Provisioning: bridgev2.ProvisioningCapabilities{ResolveIdentifier: bridgev2.ResolveIdentifierCapabilities{CreateDM: true, LookupUsername: true}}}
+	return &bridgev2.NetworkGeneralCapabilities{
+		// Locket sends no profile change events. GetUserInfo caches, so this is cheap.
+		AggressiveUpdateInfo: true,
+		Provisioning:         bridgev2.ProvisioningCapabilities{ResolveIdentifier: bridgev2.ResolveIdentifierCapabilities{CreateDM: true, LookupUsername: true}},
+	}
 }
 
 func (lc *LocketConnector) GetConfig() (example string, data any, upgrader configupgrade.Upgrader) {

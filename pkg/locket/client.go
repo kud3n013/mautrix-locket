@@ -309,6 +309,75 @@ func (c *Client) GetProfile(ctx context.Context, uid string) (*UserProfile, erro
 	return &profile, nil
 }
 
+// GetMyProfile returns the logged-in account's profile. As in locketlam, names come
+// from fetchUserV2 and the email and current photo from the Firebase account.
+func (c *Client) GetMyProfile(ctx context.Context) (*UserProfile, error) {
+	s, err := c.valid(ctx, "")
+	if err != nil {
+		return nil, err
+	}
+	profile, err := c.GetProfile(ctx, s.UID)
+	if err != nil {
+		return nil, err
+	}
+	email, photo, err := c.accountInfo(ctx)
+	if err != nil {
+		if ctx.Err() != nil {
+			return nil, ctx.Err()
+		}
+		profile.Partial = true
+		return profile, nil
+	}
+	if email != "" {
+		profile.Email = email
+	}
+	// Accounts created through Apple or Google may carry a photo hosted elsewhere.
+	if photo != "" && (profile.AvatarURL == "" || trustedStorage(photo)) {
+		profile.AvatarURL = photo
+	}
+	return profile, nil
+}
+
+func (c *Client) accountInfo(ctx context.Context) (email, photo string, err error) {
+	s, err := c.valid(ctx, "")
+	if err != nil {
+		return "", "", err
+	}
+	if c.key == "" {
+		return "", "", errors.New("set LOCKET_FIREBASE_API_KEY")
+	}
+	h := c.headers()
+	h.Del("X-Firebase-AppCheck")
+	body, _ := json.Marshal(object{"idToken": s.IDToken})
+	raw, _, err := c.do(ctx, "POST", "https://identitytoolkit.googleapis.com/v1/accounts:lookup?key="+url.QueryEscape(c.key), h, body, maxResponse)
+	if err != nil {
+		return "", "", err
+	}
+	var v struct {
+		Users []struct {
+			LocalID  string `json:"localId"`
+			Email    string `json:"email"`
+			PhotoURL string `json:"photoUrl"`
+		} `json:"users"`
+	}
+	if json.Unmarshal(raw, &v) != nil || len(v.Users) == 0 || v.Users[0].LocalID != s.UID {
+		return "", "", errors.New("invalid Firebase account response")
+	}
+	return v.Users[0].Email, v.Users[0].PhotoURL, nil
+}
+
+const maxAvatarBytes = 10 << 20
+
+// DownloadBytes fetches an avatar. Profile URLs are set by other users, so only
+// Locket's storage host is allowed.
+func (c *Client) DownloadBytes(ctx context.Context, raw string) ([]byte, error) {
+	if !trustedStorage(raw) {
+		return nil, errors.New("untrusted avatar URL")
+	}
+	data, _, err := c.do(ctx, "GET", raw, make(http.Header), nil, maxAvatarBytes)
+	return data, err
+}
+
 var invite = regexp.MustCompile(`locket\.camera(?:%2F|/)invites(?:%2F|/)([a-zA-Z0-9]+)`)
 var username = regexp.MustCompile(`^[a-zA-Z0-9_.-]{1,64}$`)
 
