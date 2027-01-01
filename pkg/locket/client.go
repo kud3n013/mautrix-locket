@@ -41,6 +41,9 @@ type Client struct {
 	friendsMu      sync.Mutex
 	friends        []UserProfile
 	friendsExpire  time.Time
+	uidsMu         sync.Mutex
+	uids           []string // of all friends
+	uidsExpire     time.Time
 	convMu         sync.Mutex
 	conversationOf map[string]string // peer UID -> conversation ID
 }
@@ -105,13 +108,15 @@ func responseError(status int, body []byte) *HTTPError {
 	return &HTTPError{status, code, string(body[:min(len(body), maxErrorBody)])}
 }
 
+var errResponseTooLarge = errors.New("response too large")
+
 func readLimited(r io.Reader, limit int64) ([]byte, error) {
 	b, err := io.ReadAll(io.LimitReader(r, limit+1))
 	if err != nil {
 		return nil, errors.New("response read failed")
 	}
 	if int64(len(b)) > limit {
-		return nil, errors.New("response too large")
+		return nil, errResponseTooLarge
 	}
 	return b, nil
 }

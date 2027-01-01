@@ -29,6 +29,12 @@ type LocketClient struct {
 	posted     map[string]bool
 	profilesMu sync.Mutex
 	profiles   map[string]cachedProfile
+
+	syncMu        sync.Mutex // one feed sync at a time
+	nextOwnerSync time.Time  // under syncMu
+	chatsSynced   atomic.Bool
+	wakeFriends   chan struct{}
+	backfillSlots chan struct{}
 }
 
 var (
@@ -39,7 +45,8 @@ var (
 )
 
 func newClient(connector *LocketConnector, login *bridgev2.UserLogin, s locket.Session) *LocketClient {
-	lc := &LocketClient{connector: connector, userLogin: login, self: s.UID, api: locket.NewClient(s), posted: map[string]bool{}, profiles: map[string]cachedProfile{}}
+	lc := &LocketClient{connector: connector, userLogin: login, self: s.UID, api: locket.NewClient(s), posted: map[string]bool{}, profiles: map[string]cachedProfile{},
+		wakeFriends: make(chan struct{}, 1), backfillSlots: make(chan struct{}, backfillWorkers)}
 	lc.api.OnRefresh = func(ctx context.Context, s locket.Session) error {
 		lc.saveMu.Lock()
 		defer lc.saveMu.Unlock()
@@ -78,14 +85,22 @@ func (lc *LocketClient) run(ctx context.Context) {
 		interval = 45 * time.Second
 	}
 	login.BridgeState.Send(status.BridgeState{StateEvent: status.StateConnecting})
+	// DMs sent from here on are delivered live, and older ones by backfill. The
+	// overlap covers clock differences. Duplicates are dropped by message ID.
+	chatStart := time.Now().Add(-time.Minute)
+	lc.chatsSynced.Store(false)
 	started := false
-	var nextOwnerSync time.Time
 	var wg sync.WaitGroup
 	defer wg.Wait()
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
 	for ctx.Err() == nil {
-		err := lc.syncOnce(ctx)
+		var err error
+		if started {
+			err = lc.syncMoments(ctx)
+		} else {
+			err = lc.SyncAll(ctx)
+		}
 		if ctx.Err() != nil {
 			return
 		}
@@ -100,14 +115,6 @@ func (lc *LocketClient) run(ctx context.Context) {
 			login.BridgeState.Send(status.BridgeState{StateEvent: status.StateTransientDisconnect, Error: "locket-sync-failed"})
 		} else {
 			lc.invalid.Store(false)
-			// Before the connected state, which carries the profile to Beeper.
-			if now := time.Now(); !now.Before(nextOwnerSync) {
-				nextOwnerSync = now.Add(ownerSyncRetry)
-				if lc.syncOwnerProfile(ctx) {
-					nextOwnerSync = now.Add(ownerSyncInterval)
-				}
-			}
-			lc.syncReactions(ctx)
 			login.BridgeState.Send(status.BridgeState{StateEvent: status.StateConnected})
 			if !started {
 				started = true
@@ -115,7 +122,15 @@ func (lc *LocketClient) run(ctx context.Context) {
 				wg.Go(func() {
 					report := func(err error) { login.Log.Warn().Err(err).Msg("Locket chat interrupted") }
 					for ctx.Err() == nil {
-						if err := lc.api.WatchChat(ctx, lc.queueChat, report); err != nil && ctx.Err() == nil {
+						// Live DMs would hide a gap before them from backfill, so catch up first.
+						err := error(nil)
+						if !lc.chatsSynced.Load() {
+							err = lc.syncChats(ctx)
+						}
+						if err == nil {
+							err = lc.api.WatchChat(ctx, chatStart, lc.queueChat, report)
+						}
+						if err != nil && ctx.Err() == nil {
 							report(err)
 						}
 						select {

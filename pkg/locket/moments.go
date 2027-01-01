@@ -40,6 +40,21 @@ func (c *Client) GetLatestMoments(ctx context.Context, syncToken string, lastFet
 	if r.Status == 304 {
 		return batch, nil
 	}
+	batch.Moments, err = parseMoments(r)
+	if err != nil {
+		return nil, err
+	}
+	sort.SliceStable(batch.Moments, func(i, j int) bool { return batch.Moments[i].CreatedAt.Before(batch.Moments[j].CreatedAt) })
+	// The reference uses canonical IDs as feed cursors. Keep the newest boundary for forward sync.
+	if r.SyncToken == "" && len(batch.Moments) > 0 {
+		batch.SyncToken = batch.Moments[len(batch.Moments)-1].ID
+	}
+	return batch, nil
+}
+
+// parseMoments keeps the order of the response.
+func parseMoments(r result) ([]Moment, error) {
+	var moments []Moment
 	var rows []struct {
 		Moment
 		Date struct {
@@ -76,14 +91,9 @@ func (c *Client) GetLatestMoments(ctx context.Context, syncToken string, lastFet
 				m.Caption = ov.Text
 			}
 		}
-		batch.Moments = append(batch.Moments, m)
+		moments = append(moments, m)
 	}
-	sort.SliceStable(batch.Moments, func(i, j int) bool { return batch.Moments[i].CreatedAt.Before(batch.Moments[j].CreatedAt) })
-	// The reference uses canonical IDs as feed cursors. Keep the newest boundary for forward sync.
-	if r.SyncToken == "" && len(batch.Moments) > 0 {
-		batch.SyncToken = batch.Moments[len(batch.Moments)-1].ID
-	}
-	return batch, nil
+	return moments, nil
 }
 
 func (c *Client) PostMoment(ctx context.Context, req PostMomentRequest) (string, error) {
@@ -291,17 +301,22 @@ func (c *Client) UploadMedia(ctx context.Context, data []byte, mime string) (str
 	return target + "?alt=media&token=" + url.QueryEscape(token), nil
 }
 
+// ErrUnusableMedia means that retrying a media download can't help.
+var ErrUnusableMedia = errors.New("unusable Locket media")
+
 func (c *Client) DownloadMedia(ctx context.Context, raw string, video bool) ([]byte, string, error) {
 	if !trustedStorage(raw) {
-		return nil, "", errors.New("untrusted media URL")
+		return nil, "", fmt.Errorf("%w: untrusted URL", ErrUnusableMedia)
 	}
 	data, _, err := c.do(ctx, "GET", raw, make(http.Header), nil, maxResponse)
-	if err != nil {
+	if errors.Is(err, errResponseTooLarge) {
+		return nil, "", fmt.Errorf("%w: %w", ErrUnusableMedia, err)
+	} else if err != nil {
 		return nil, "", err
 	}
 	mime := http.DetectContentType(data)
 	if video && mime == "video/mp4" || !video && (mime == "image/webp" || mime == "image/jpeg" || mime == "image/png") {
 		return data, mime, nil
 	}
-	return nil, "", errors.New("unexpected media format")
+	return nil, "", fmt.Errorf("%w: unexpected format", ErrUnusableMedia)
 }

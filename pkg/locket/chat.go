@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/coder/websocket"
+	"github.com/rivo/uniseg"
 )
 
 func (c *Client) SendChatMessage(ctx context.Context, receiver, body, moment string) (string, error) {
@@ -69,8 +70,10 @@ func (c *Client) conversationWith(ctx context.Context, peer string) (string, err
 	if id := c.conversationOf[peer]; id != "" {
 		return id, nil
 	}
-	return "", errors.New("no Locket conversation with this friend")
+	return "", errNoConversation
 }
+
+var errNoConversation = errors.New("no Locket conversation with this friend")
 
 // SendChatReaction sets the account's reaction on a friend's message. Locket
 // keeps one reaction per person, which may hold several emojis ("🔥🥰").
@@ -103,9 +106,12 @@ func (c *Client) RemoveChatReaction(ctx context.Context, peerUID, messageID, _ s
 const firestore = "https://firestore.googleapis.com/v1/projects/locket-4252a/databases/(default)/documents/"
 
 type field struct {
-	String string                   `json:"stringValue"`
-	Time   time.Time                `json:"timestampValue"`
-	Array  struct{ Values []field } `json:"arrayValue"`
+	String  string                            `json:"stringValue"`
+	Integer string                            `json:"integerValue"`
+	Bool    *bool                             `json:"booleanValue"`
+	Time    time.Time                         `json:"timestampValue"`
+	Array   struct{ Values []field }          `json:"arrayValue"`
+	Map     struct{ Fields map[string]field } `json:"mapValue"`
 }
 
 type document struct {
@@ -138,9 +144,56 @@ func (d document) id(path string) string {
 	return id
 }
 
+// chatMessage converts a message document. It returns false for documents that
+// aren't text messages between the two users.
+func (d document) chatMessage(path, self, peer string) (ChatMessage, bool) {
+	f := d.Fields
+	msg := ChatMessage{ID: d.id(path), SenderUID: f["sender"].String, Body: f["body"].String, Timestamp: f["created_at"].Time, MomentUID: f["reply_moment"].String, ClientToken: f["client_token"].String}
+	switch msg.SenderUID {
+	case self:
+		msg.ReceiverUID = peer
+	case peer:
+		msg.ReceiverUID = self
+	default:
+		return msg, false
+	}
+	for _, r := range f["reactions"].Array.Values {
+		uid, emoji := r.Map.Fields["sender"].String, r.Map.Fields["emoji"].String
+		if uid != self && uid != peer {
+			continue
+		}
+		// One reaction can hold several emojis, see SendChatReaction.
+		for g := uniseg.NewGraphemes(emoji); g.Next(); {
+			reaction := ChatReaction{UserUID: uid, Emoji: g.Str(), Timestamp: r.Map.Fields["created_at"].Time}
+			if !slices.ContainsFunc(msg.Reactions, func(o ChatReaction) bool { return o.UserUID == uid && o.Emoji == reaction.Emoji }) {
+				msg.Reactions = append(msg.Reactions, reaction)
+			}
+		}
+	}
+	return msg, !msg.Timestamp.IsZero() && msg.ID != "" && msg.Body != ""
+}
+
+type conversationDoc struct {
+	id, peer string
+	fields   map[string]field
+}
+
+// conversations maps conversation IDs to peer UIDs.
 func (c *Client) conversations(ctx context.Context, self string) (map[string]string, error) {
+	docs, err := c.listConversations(ctx, self)
+	if err != nil {
+		return nil, err
+	}
+	peers := make(map[string]string, len(docs))
+	for _, d := range docs {
+		peers[d.id] = d.peer
+	}
+	return peers, nil
+}
+
+func (c *Client) listConversations(ctx context.Context, self string) ([]conversationDoc, error) {
 	path := "users/" + self + "/conversations"
-	peers := map[string]string{}
+	var out []conversationDoc
 	q := url.Values{"pageSize": {"200"}}
 	for {
 		p, err := c.list(ctx, path, q)
@@ -158,11 +211,11 @@ func (c *Client) conversations(ctx context.Context, self string) (map[string]str
 				a, b = b, a
 			}
 			if a == self && b != self && ValidID(b) && b != "feed" {
-				peers[id] = b
+				out = append(out, conversationDoc{id, b, d.Fields})
 			}
 		}
 		if p.NextPageToken == "" {
-			return peers, nil
+			return out, nil
 		}
 		q.Set("pageToken", p.NextPageToken)
 	}
@@ -188,9 +241,8 @@ func (c *Client) catchUp(ctx context.Context, conv *conversation, handle ChatHan
 		}
 		older := false
 		for _, d := range p.Documents {
-			f := d.Fields
-			msg := ChatMessage{ID: d.id(path), SenderUID: f["sender"].String, Body: f["body"].String, Timestamp: f["created_at"].Time, MomentUID: f["reply_moment"].String, ClientToken: f["client_token"].String}
-			if msg.Timestamp.IsZero() || msg.ID == "" || msg.Body == "" {
+			msg, ok := d.chatMessage(path, conv.self, conv.peer)
+			if !ok {
 				continue
 			}
 			if msg.Timestamp.Before(conv.since) {
@@ -198,14 +250,6 @@ func (c *Client) catchUp(ctx context.Context, conv *conversation, handle ChatHan
 				continue
 			}
 			if conv.seen[msg.ID] {
-				continue
-			}
-			switch msg.SenderUID {
-			case conv.self:
-				msg.ReceiverUID = conv.peer
-			case conv.peer:
-				msg.ReceiverUID = conv.self
-			default:
 				continue
 			}
 			messages = append(messages, msg)
@@ -287,13 +331,13 @@ func (c *Client) stream(ctx context.Context, conv *conversation, handle ChatHand
 }
 
 func (c *Client) ListenChat(ctx context.Context, handle ChatHandler) error {
-	return c.WatchChat(ctx, handle, func(error) {})
+	return c.WatchChat(ctx, time.Now(), handle, func(error) {})
 }
 
-// WatchChat discovers new DMs and reconnects each peer independently.
+// WatchChat delivers DMs sent after start, discovers new conversations and
+// reconnects each peer independently.
 // Callbacks can run concurrently for different conversations.
-func (c *Client) WatchChat(ctx context.Context, handle ChatHandler, report func(error)) error {
-	start := time.Now()
+func (c *Client) WatchChat(ctx context.Context, start time.Time, handle ChatHandler, report func(error)) error {
 	s, err := c.valid(ctx, "")
 	if err != nil {
 		return err

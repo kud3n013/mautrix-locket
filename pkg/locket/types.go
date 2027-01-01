@@ -48,6 +48,15 @@ type ChatMessage struct {
 	Body        string    `json:"body"`
 	MomentUID   string    `json:"moment_uid,omitempty"`
 	Timestamp   time.Time `json:"created_at"`
+
+	Reactions []ChatReaction `json:"reactions,omitempty"`
+}
+
+// ChatReaction is one emoji of one person's reaction to a DM.
+type ChatReaction struct {
+	UserUID   string    `json:"sender"`
+	Emoji     string    `json:"emoji"`
+	Timestamp time.Time `json:"created_at"`
 }
 
 type FeedBatch struct {

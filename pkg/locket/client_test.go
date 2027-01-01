@@ -243,7 +243,7 @@ func TestWatchChat(t *testing.T) {
 	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
 	defer cancel()
 	var got ChatMessage
-	err := c.WatchChat(ctx, func(m ChatMessage) { got = m; cancel() }, func(err error) { t.Error(err); cancel() })
+	err := c.WatchChat(ctx, time.Now(), func(m ChatMessage) { got = m; cancel() }, func(err error) { t.Error(err); cancel() })
 	if !errors.Is(err, context.Canceled) || got.ID != "dm" || got.SenderUID != "peer" || got.ReceiverUID != "me" || got.MomentUID != "m" {
 		t.Fatal("chat delivery failed", err)
 	}

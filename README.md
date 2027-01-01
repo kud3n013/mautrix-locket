@@ -80,6 +80,21 @@ network:
     ffmpeg_path: ffmpeg
 ```
 
+Set these values in the existing top-level `backfill` block and keep its other keys. The queue needs Beeper, since other servers can't insert older messages.
+
+```yaml
+backfill:
+    enabled: true
+    max_initial_messages: 30
+    max_catchup_messages: 100
+    queue:
+        enabled: true
+        batch_size: 25
+        batch_delay: 5
+```
+
+`queue.max_batches` must be `-1`, or `queue.max_batches_override.dm` must be, as in the config from bbctl. Locket Broadcast follows `dm` unless you add a `broadcast` entry.
+
 Run `./mautrix-locket -c config.yaml` directly with the Firebase key in its environment. Do **not** generate a replacement registration with `-g` for Beeper. Check `bbctl whoami` for `sh-locket`. With this registration, the default bot is `@sh-locketbot:beeper.local` and the database is `sh-locket.db`. For a systemd user unit, use the name `mautrix-locket-bridge`. The local bridge-manager template was tested offline with placeholder values. Account registration and a running Beeper connection require separate verification.
 
 ## Standalone Matrix
@@ -101,7 +116,10 @@ Open a private management chat with the configured bot and run `!locket login`. 
 * Reaction summaries cover broadcasts from the last 24 hours. Reactions to a photo you sent to one friend, and friends' reactions to your DMs, are not bridged.
 * A friend's comment on your broadcast arrives in their DM, with a link to the moment.
 * Names and avatars come from Locket profiles. A friend's change shows up with their next event, up to 20 minutes late. Your own name, username, email and picture appear on the account in Beeper, and refresh on connect and every 30 minutes.
-* Start a text DM from Beeper's contact list, or with `!locket start-chat USERNAME_OR_UID`. Friends are found through your friend list. Looking up anyone else by username depends on their public invite page. Friends' names and pictures load in the background after startup, without creating rooms. Conversations are discovered every 45 seconds. Each peer gets a WebSocket. A frame prompts a Firestore read because the reference leaves frame contents unspecified. The client also checks for missed messages on socket reconnect. It starts at process login time and does not backfill old DMs or recover messages from before a process restart. If chat is silent, check Firestore access and WebSocket errors independently of feed status.
+* Start a text DM from Beeper's contact list, or with `!locket start-chat USERNAME_OR_UID`. Friends are found through your friend list. Looking up anyone else by username depends on their public invite page. Friends' names and pictures load in the background after startup, without creating rooms. New conversations are discovered every 45 seconds. Each peer gets a WebSocket. A frame prompts a Firestore read because the reference leaves frame contents unspecified. The client also checks for missed messages on socket reconnect. If chat is silent, check Firestore access and WebSocket errors independently of feed status.
+* With `backfill.enabled`, connecting creates a room for **every existing Locket conversation**, filled with its latest messages and that friend's moments, and marked as read if it is read in Locket. Older history follows in the background. DMs and moments sent while the bridge was down arrive after a restart, up to `max_catchup_messages` per room. Without backfill, no extra rooms are created and DMs sent during downtime are lost.
+* Old photos and videos that Locket no longer serves appear as `[Expired Locket photo]` with their caption. Backfill only reads from Locket.
+* Send `!locket sync` to the bot, or `sync` in your chat with it, to sync everything at once.
 * For a live smoke test, verify a new photo, its caption, a text reply, an emoji reaction, both DM directions and a restart. Confirm the audience before testing a Matrix feed upload. A test account with only consenting contacts is recommended.
 
 ## References

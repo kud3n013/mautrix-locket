@@ -141,17 +141,21 @@ func (lc *LocketClient) syncFriendGhosts(ctx context.Context) error {
 	return nil
 }
 
+// syncFriendGhostsLoop runs syncFriendGhosts each time SyncAll asks for it.
 func (lc *LocketClient) syncFriendGhostsLoop(ctx context.Context) {
 	ctx = lc.userLogin.Log.WithContext(ctx)
-	for ctx.Err() == nil {
-		err := lc.syncFriendGhosts(ctx)
-		if err == nil || ctx.Err() != nil {
-			return
-		}
-		lc.userLogin.Log.Warn().Err(err).Msg("Failed to sync Locket friends, will retry")
+	var retry <-chan time.Time
+	for {
 		select {
 		case <-ctx.Done():
-		case <-time.After(friendSyncRetry):
+			return
+		case <-lc.wakeFriends:
+		case <-retry:
+		}
+		retry = nil
+		if err := lc.syncFriendGhosts(ctx); err != nil && ctx.Err() == nil {
+			lc.userLogin.Log.Warn().Err(err).Msg("Failed to sync Locket friends, will retry")
+			retry = time.After(friendSyncRetry)
 		}
 	}
 }

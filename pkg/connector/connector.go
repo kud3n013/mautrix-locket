@@ -8,6 +8,7 @@ import (
 	"go.mau.fi/util/configupgrade"
 	"go.mau.fi/util/l10n"
 	"maunium.net/go/mautrix/bridgev2"
+	"maunium.net/go/mautrix/bridgev2/commands"
 	"maunium.net/go/mautrix/bridgev2/database"
 	"maunium.net/go/mautrix/bridgev2/networkid"
 	"maunium.net/go/mautrix/id"
@@ -66,6 +67,9 @@ var _ bridgev2.ConfigValidatingNetwork = (*LocketConnector)(nil)
 
 func (lc *LocketConnector) Init(bridge *bridgev2.Bridge) {
 	lc.br = bridge
+	if proc, ok := bridge.Commands.(*commands.Processor); ok {
+		proc.AddHandler(commandSync)
+	}
 }
 
 func (lc *LocketConnector) Start(ctx context.Context) error {

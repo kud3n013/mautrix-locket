@@ -27,22 +27,9 @@ func (c *Client) GetFriends(ctx context.Context) ([]UserProfile, error) {
 	if err != nil {
 		return nil, err
 	}
-	path := "users/" + s.UID + "/friends"
-	var uids []string
-	for q := (url.Values{"pageSize": {"200"}}); ; {
-		p, err := c.list(ctx, path, q)
-		if err != nil {
-			return nil, err
-		}
-		for _, d := range p.Documents {
-			if uid := d.id(path); uid != "" && uid != s.UID {
-				uids = append(uids, uid)
-			}
-		}
-		if p.NextPageToken == "" {
-			break
-		}
-		q.Set("pageToken", p.NextPageToken)
+	uids, err := c.listFriendUIDs(ctx, s.UID)
+	if err != nil {
+		return nil, err
 	}
 
 	profiles, errs := make([]*UserProfile, len(uids)), make([]error, len(uids))
@@ -74,4 +61,46 @@ func (c *Client) GetFriends(ctx context.Context) ([]UserProfile, error) {
 	}
 	c.friends, c.friendsExpire = friends, time.Now().Add(ttl)
 	return slices.Clone(friends), nil
+}
+
+func (c *Client) listFriendUIDs(ctx context.Context, self string) ([]string, error) {
+	path := "users/" + self + "/friends"
+	var uids []string
+	for q := (url.Values{"pageSize": {"200"}}); ; {
+		p, err := c.list(ctx, path, q)
+		if err != nil {
+			return nil, err
+		}
+		for _, d := range p.Documents {
+			if uid := d.id(path); uid != "" && uid != self {
+				uids = append(uids, uid)
+			}
+		}
+		if p.NextPageToken == "" {
+			return uids, nil
+		}
+		q.Set("pageToken", p.NextPageToken)
+	}
+}
+
+// friendUIDs is a cached listFriendUIDs, for history pages.
+func (c *Client) friendUIDs(ctx context.Context, self string) ([]string, error) {
+	c.uidsMu.Lock()
+	defer c.uidsMu.Unlock()
+	if time.Now().Before(c.uidsExpire) {
+		return c.uids, nil
+	}
+	uids, err := c.listFriendUIDs(ctx, self)
+	if err != nil {
+		return nil, err
+	}
+	c.uids, c.uidsExpire = uids, time.Now().Add(friendsTTL)
+	return uids, nil
+}
+
+// ForgetFriends makes the next GetFriends call fetch current profiles.
+func (c *Client) ForgetFriends() {
+	c.friendsMu.Lock()
+	defer c.friendsMu.Unlock()
+	c.friendsExpire = time.Time{}
 }
