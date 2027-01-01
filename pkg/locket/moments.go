@@ -17,8 +17,8 @@ import (
 	"github.com/rivo/uniseg"
 )
 
-func (c *Client) latest(ctx context.Context, syncToken string, lastFetchMs int64) (result, error) {
-	p := object{"should_count_missed_moments": true, "excluded_users": []string{}, "fetch_streak": false}
+func (c *Client) latest(ctx context.Context, syncToken string, lastFetchMs int64, excluded []string) (result, error) {
+	p := object{"should_count_missed_moments": true, "excluded_users": excluded, "fetch_streak": false}
 	if syncToken != "" {
 		p["sync_token"] = syncToken
 	}
@@ -30,7 +30,7 @@ func (c *Client) latest(ctx context.Context, syncToken string, lastFetchMs int64
 
 func (c *Client) GetLatestMoments(ctx context.Context, syncToken string, lastFetchMs int64) (*FeedBatch, error) {
 	batch := &FeedBatch{SyncToken: syncToken, LastFetch: time.Now().UnixMilli()}
-	r, err := c.latest(ctx, syncToken, lastFetchMs)
+	r, err := c.latest(ctx, syncToken, lastFetchMs, []string{})
 	if err != nil {
 		return nil, err
 	}
@@ -44,12 +44,54 @@ func (c *Client) GetLatestMoments(ctx context.Context, syncToken string, lastFet
 	if err != nil {
 		return nil, err
 	}
+	if syncToken != "" && lastFetchMs > 0 && len(batch.Moments) > 0 {
+		if batch.Moments, err = c.otherNewMoments(ctx, batch.Moments, syncToken, time.UnixMilli(lastFetchMs).Add(-feedOverlap)); err != nil {
+			return nil, err
+		}
+	}
 	sort.SliceStable(batch.Moments, func(i, j int) bool { return batch.Moments[i].CreatedAt.Before(batch.Moments[j].CreatedAt) })
 	// The reference uses canonical IDs as feed cursors. Keep the newest boundary for forward sync.
 	if r.SyncToken == "" && len(batch.Moments) > 0 {
 		batch.SyncToken = batch.Moments[len(batch.Moments)-1].ID
 	}
 	return batch, nil
+}
+
+// Covers clock differences and uploads that take a while.
+const feedOverlap = 5 * time.Minute
+
+// otherNewMoments adds moments that are hidden behind the newest one. A live
+// account gets only one moment per request, so this asks again without the
+// authors seen so far until nothing newer than since is left. Of several new
+// moments by the same friend, Locket still shows only the last.
+func (c *Client) otherNewMoments(ctx context.Context, moments []Moment, syncToken string, since time.Time) ([]Moment, error) {
+	seen := map[string]bool{syncToken: true}
+	var excluded []string
+	fresh := moments
+	for len(fresh) > 0 {
+		for _, m := range fresh {
+			seen[m.ID] = true
+			if !slices.Contains(excluded, m.AuthorUID) {
+				excluded = append(excluded, m.AuthorUID)
+			}
+		}
+		r, err := c.latest(ctx, "", 0, excluded)
+		if err != nil {
+			return nil, err
+		}
+		if r.Status == 304 {
+			break
+		}
+		page, err := parseMoments(r)
+		if err != nil {
+			break // An empty object instead of a list, for example.
+		}
+		fresh = slices.DeleteFunc(page, func(m Moment) bool {
+			return seen[m.ID] || slices.Contains(excluded, m.AuthorUID) || !m.CreatedAt.After(since)
+		})
+		moments = append(moments, fresh...)
+	}
+	return moments, nil
 }
 
 // parseMoments keeps the order of the response.
@@ -196,7 +238,7 @@ func (c *Client) GetMomentReactions(ctx context.Context, momentUID string) ([]Mo
 
 // FeedFields lists the field names in a feed response, without any values.
 func (c *Client) FeedFields(ctx context.Context) ([]string, error) {
-	r, err := c.latest(ctx, "", 0)
+	r, err := c.latest(ctx, "", 0, []string{})
 	if err != nil {
 		return nil, err
 	}
