@@ -2,11 +2,8 @@ package connector
 
 import (
 	"context"
-	"crypto/sha256"
 	"errors"
-	"fmt"
 	"strings"
-	"time"
 
 	"go.mau.fi/mautrix-locket/pkg/locket"
 	"maunium.net/go/mautrix/bridgev2"
@@ -37,53 +34,6 @@ func (lc *LocketClient) GetChatInfo(ctx context.Context, portal *bridgev2.Portal
 	}}}, nil
 }
 
-type cachedProfile struct {
-	info    *bridgev2.UserInfo
-	expires time.Time
-}
-
-func (lc *LocketClient) GetUserInfo(ctx context.Context, ghost *bridgev2.Ghost) (*bridgev2.UserInfo, error) {
-	uid := string(ghost.ID)
-	lc.profilesMu.Lock()
-	cached := lc.profiles[uid]
-	lc.profilesMu.Unlock()
-	if time.Now().Before(cached.expires) {
-		return cached.info, nil
-	}
-	p, err := lc.api.GetProfile(ctx, uid)
-	if err != nil {
-		return nil, err
-	}
-	return lc.userInfo(ctx, p), nil
-}
-
-func (lc *LocketClient) userInfo(ctx context.Context, p *locket.UserProfile) *bridgev2.UserInfo {
-	name := strings.TrimSpace(p.FirstName + " " + p.LastName)
-	if name == "" {
-		name = p.Username
-	}
-	if name == "" {
-		name = p.UID
-	}
-	info := &bridgev2.UserInfo{Name: &name}
-	if p.AvatarURL != "" && p.UID != lc.self {
-		// Hungryserv rejects uploads from ghosts. Supply a preuploaded MXC
-		// and persist a digest instead of a signed storage URL.
-		data, mime, err := lc.api.DownloadMedia(ctx, p.AvatarURL, false)
-		if err == nil {
-			mxc, _, err := lc.connector.br.Bot.UploadMedia(ctx, "", data, "avatar."+strings.TrimPrefix(mime, "image/"), mime)
-			if err == nil && mxc != "" {
-				hash := sha256.Sum256(data)
-				info.Avatar = &bridgev2.Avatar{ID: networkid.AvatarID(fmt.Sprintf("%x", hash)), Hash: hash, MXC: mxc}
-			}
-		}
-	}
-	lc.profilesMu.Lock()
-	lc.profiles[p.UID] = cachedProfile{info, time.Now().Add(10 * time.Minute)}
-	lc.profilesMu.Unlock()
-	return info
-}
-
 func (lc *LocketClient) ResolveIdentifier(ctx context.Context, identifier string, createChat bool) (*bridgev2.ResolveIdentifierResponse, error) {
 	var p *locket.UserProfile
 	var err error
@@ -103,7 +53,7 @@ func (lc *LocketClient) ResolveIdentifier(ctx context.Context, identifier string
 	if err != nil {
 		return nil, err
 	}
-	resp := &bridgev2.ResolveIdentifierResponse{Ghost: ghost, UserID: uid, UserInfo: lc.userInfo(ctx, p)}
+	resp := &bridgev2.ResolveIdentifierResponse{Ghost: ghost, UserID: uid, UserInfo: lc.userInfo(ctx, ghost, p)}
 	if createChat {
 		resp.Chat = &bridgev2.CreateChatResponse{PortalKey: lc.key(networkid.PortalID(uid))}
 	}

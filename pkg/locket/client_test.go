@@ -328,3 +328,66 @@ func TestFeedRecipients(t *testing.T) {
 		t.Fatal("fields", names, err)
 	}
 }
+
+func TestMyProfile(t *testing.T) {
+	const own = "https://" + storageHost + "/v0/b/locket-img/o/own?token=b"
+	for _, tc := range []struct {
+		lookup string
+		want   UserProfile
+	}{
+		{`{"users":[{"localId":"me","email":"me@example.test","photoUrl":"` + own + `"}]}`, UserProfile{Email: "me@example.test", AvatarURL: own}},
+		{`{"users":[{"localId":"me","photoUrl":"https://elsewhere.test/a"}]}`, UserProfile{AvatarURL: "old"}},
+		{`{"users":[{"localId":"other","email":"x@example.test"}]}`, UserProfile{AvatarURL: "old", Partial: true}},
+		{"", UserProfile{AvatarURL: "old", Partial: true}},
+	} {
+		c := testClient(t, func(w http.ResponseWriter, r *http.Request) {
+			var v struct {
+				IDToken string
+				Data    map[string]any
+			}
+			_ = json.NewDecoder(r.Body).Decode(&v)
+			switch r.URL.Path {
+			case "/fetchUserV2":
+				if v.Data["user_uid"] != "me" {
+					t.Error("wrong user")
+				}
+				fmt.Fprint(w, `{"result":{"data":{"uid":"me","username":"mine","profile_picture_url":"old"}}}`)
+			case "/v1/accounts:lookup":
+				if v.IDToken != "current" || r.URL.Query().Get("key") != "fixture" || r.Header.Get("X-Ios-Bundle-Identifier") != bundle {
+					t.Error("wrong lookup request")
+				}
+				if tc.lookup == "" {
+					w.WriteHeader(500)
+				}
+				fmt.Fprint(w, tc.lookup)
+			default:
+				t.Error("unexpected endpoint")
+			}
+		})
+		tc.want.UID, tc.want.Username = "me", "mine"
+		p, err := c.GetMyProfile(t.Context())
+		if err != nil || *p != tc.want {
+			t.Errorf("got %+v, %v, want %+v", p, err, tc.want)
+		}
+	}
+}
+
+func TestDownloadBytes(t *testing.T) {
+	size := maxAvatarBytes
+	c := testClient(t, func(w http.ResponseWriter, r *http.Request) {
+		if r.Header.Get("Authorization") != "" {
+			t.Error("leaked session token")
+		}
+		_, _ = w.Write(make([]byte, size))
+	})
+	if b, err := c.DownloadBytes(t.Context(), "https://"+storageHost+"/a"); err != nil || len(b) != size {
+		t.Fatal("download", err)
+	}
+	size++
+	if _, err := c.DownloadBytes(t.Context(), "https://"+storageHost+"/a"); err == nil {
+		t.Fatal("accepted an oversized avatar")
+	}
+	if _, err := c.DownloadBytes(t.Context(), "https://localhost/a"); err == nil {
+		t.Fatal("accepted another host")
+	}
+}

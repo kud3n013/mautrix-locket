@@ -48,12 +48,18 @@ Everything below is tested against local fakes only. **Nothing has been verified
 | 4. Chat socket, reply context, `ResolveIdentifier` | Done | Live check |
 | 5. `bbctl` integration | Config and README done | Run on a Beeper account |
 
+### Profiles
+* `GetUserInfo` (`pkg/connector/userinfo.go`) serves friends and the owner, with a 20 minute cache. `syncOwnerProfile` runs on every connect and then every 30 minutes. It updates the owner's ghost, `RemoteName`, `RemoteProfile` and the Locket Broadcast room avatar. A failure never blocks the connection.
+* `fetchUserV2` is used for both friends and the owner. As in `locketlam`, the owner's email and current photo come from a second call, Firebase `accounts:lookup`.
+* `Avatar.ID` is a hash of the image, not of its URL. Locket stores a profile picture at a fixed path and replaces it in place, so a URL hash without the query would miss new pictures, and one with it would change whenever the token does.
+
 ### Live checks for Task 1
 See the README for the commands.
 1. **Blocker:** `send-dm` and `post-image --to` succeed without an App Attest token. If Firebase App Check rejects them, stop and report the exact HTTP status and body.
 2. `feed --fields`: do moments include reactions, and do phone-sent 1:1 moments have `recipients` or `sent_to_all`? The bridge uses those names if they are present.
 3. `reactions --fields`: how are repeated taps stored? The bridge counts documents and repeated emojis in one string. An intensity field would need a code change.
 4. React to a DM with two emojis. The bridge assumes a second call replaces the first one.
+5. Run `TestLiveOwnProfile`: does `fetchUserV2` return the owner, and does `accounts:lookup` return the email and photo?
 
 ## 6. Definition of done
 
