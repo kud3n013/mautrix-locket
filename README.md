@@ -2,7 +2,11 @@
 
 `mautrix-locket` is an experimental Go bridge between Locket Camera and Matrix or Beeper, using mautrix bridgev2 v0.34.0. The bridge and its `locketctl` CLI share the Locket client in the `go.mau.fi/mautrix-locket` module.
 
-**Posting a standalone image or video in Locket Feed sends it to all your Locket friends.** A text reply to a moment sends a private Locket DM to its author with the original moment attached. The text remains visible in your Matrix feed. Keep that room private.
+| Room | What arrives | What you can send |
+| --- | --- | --- |
+| **Locket Broadcast** (you and the bot) | Your own moments, plus one reply per moment that lists friends' reactions (`Alice: ❤️ ×4, 🔥`) and is edited as more arrive | **A photo or video goes to all your Locket friends** |
+| **Friend DM** | That friend's moments and messages | Text, or a photo or video for that friend only. Replying to a moment attaches it to the message |
+| **Locket Feed** (only with `inbound_moments_mode: feed`) | All friends' moments in one shared room | A text reply goes to the author as a private DM. **A photo or video goes to all friends** |
 
 ## Build and check
 
@@ -34,6 +38,7 @@ Use a private shell without tracing. For CLI probes only, set either `LOCKET_EMA
 ```sh
 ./locketctl login
 ./locketctl feed
+./locketctl feed --fields
 LOCKET_LIVE=1 go test -count=1 -run '^TestLiveLoginAndFeed$' ./pkg/locket
 ./locketctl watch-chat
 ```
@@ -46,7 +51,14 @@ The live test logs in, refreshes the session and requests the feed twice. Use Ct
 ./locketctl post-image --to FRIEND_UID --caption 'Test photo' photo.jpg
 ```
 
-Start without `LOCKET_APP_CHECK`. On an App Check refusal, stop testing writes. Record the operation, HTTP status and sanitized error. Never paste passwords, signed URLs, raw response bodies or tokens into logs or issues. The optional `LOCKET_APP_CHECK` environment variable supplies a valid token if you have one. The bridge cannot mint or renew iOS attestations. A successful login or read does not prove that writes are allowed.
+If Locket rejects a request, `locketctl` prints the HTTP status and response body. After the friend has reacted to the test photo several times, check how Locket stores repeated taps. `--fields` prints field names without content, so its output is safe to share.
+
+```sh
+./locketctl reactions MOMENT_ID
+./locketctl reactions --fields MOMENT_ID
+```
+
+Start without `LOCKET_APP_CHECK`. On an App Check refusal, stop testing writes. Record the operation, HTTP status and response body, and check the body for private data before sharing it. Never paste passwords, signed URLs or tokens into logs or issues. The optional `LOCKET_APP_CHECK` environment variable supplies a valid token if you have one. The bridge cannot mint or renew iOS attestations. A successful login or read does not prove that writes are allowed.
 
 ## Beeper
 
@@ -62,6 +74,7 @@ Add the following top-level block to the generated file, preserving the Beeper a
 ```yaml
 network:
     poll_interval_seconds: 45
+    inbound_moments_mode: dm
     ffmpeg_path: ffmpeg
 ```
 
@@ -76,11 +89,15 @@ Run `./mautrix-locket -c config.yaml` directly with the Firebase key in its envi
 
 ## Login and behavior
 
-Open a private management chat with the configured bot and run `!locket login`. Choose email and password or a Firebase refresh token. Apple or phone sign-in requires an existing refresh token from your own authorized session. The bridge has no native SSO flow. Disconnecting stops local sync. It does not revoke the Firebase session remotely.
+Open a private management chat with the configured bot and run `!locket login`. Choose email and password or a Firebase refresh token. Apple or phone sign-in requires an existing refresh token from your own authorized session: the `refresh_token` that Firebase returned to an app or tool where you signed in (locketlam saves it as `refreshToken` in its session file). The bridge has no native SSO flow, and can't extract the token from the iOS app. Disconnecting stops local sync. It does not revoke the Firebase session remotely.
 
-* The first successful feed poll creates **Locket Feed** and records a baseline. To test inbound delivery, have a friend post a **new** captioned photo, then wait one poll. The default is 45 seconds. Values below 30 use the default. Restart with the same database and check for duplicates.
+* The first successful feed poll creates **Locket Broadcast** and records a baseline. To test inbound delivery, have a friend post a **new** captioned photo, then wait one poll. The default is 45 seconds. Values below 30 use the default. Restart with the same database and check for duplicates.
 * The bridge saves the feed position after Matrix records new posts. If an upload fails, check logs and media access. A persistent failure prevents the cursor advancing. Only HTTPS media from Firebase Storage is accepted. The client uses the newest canonical ID when no explicit sync token is returned. Forward polling with that fallback needs live confirmation.
-* Feed posts accept JPEG, PNG, WebP or MP4 up to 64 MiB subject to Matrix limits. FFmpeg encodes WebP images, extracts a poster frame and retries HEVC compression to get below 6 MiB. Shorten videos that still exceed the limit. Reactions target moments. Redacting your own moment deletes it on Locket. Removing reactions and deleting DMs are unsupported.
+* `inbound_moments_mode` is `dm` (default) or `feed`. Your own moments always go to Locket Broadcast, except one that Locket reports as sent to a single friend, which goes to that DM. When upgrading, an existing Locket Feed room stays, and media sent there still goes to all friends.
+* Posts accept JPEG, PNG, WebP or MP4 up to 64 MiB subject to Matrix limits. FFmpeg encodes WebP images, extracts a poster frame and retries HEVC compression to get below 6 MiB. Shorten videos that still exceed the limit. Redacting your own moment deletes it on Locket. Deleting DMs is unsupported.
+* You can add several emojis to a moment or to a friend's message. Locket keeps one reaction per person on a DM, so the bridge sends your emojis as one string (`🔥🥰`) and updates it when you remove one. Removing a moment reaction only affects Matrix, since Locket has no such call. Locket doesn't allow reactions to your own DMs.
+* Reaction summaries cover broadcasts from the last 24 hours. Reactions to a photo you sent to one friend, and friends' reactions to your DMs, are not bridged.
+* A friend's comment on your broadcast arrives in their DM, with a link to the moment.
 * Start a text DM with `!locket start-chat @username` or `!locket start-chat uid:FRIEND_UID`. Public username lookup depends on the invite page. Conversations are discovered every 45 seconds. Each peer gets a WebSocket. A frame prompts a Firestore read because the reference leaves frame contents unspecified. The client also checks for missed messages on socket reconnect. It starts at process login time and does not backfill old DMs or recover messages from before a process restart. If chat is silent, check Firestore access and WebSocket errors independently of feed status.
 * For a live smoke test, verify a new photo, its caption, a text reply, an emoji reaction, both DM directions and a restart. Confirm the audience before testing a Matrix feed upload. A test account with only consenting contacts is recommended.
 

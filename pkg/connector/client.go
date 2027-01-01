@@ -14,15 +14,19 @@ import (
 )
 
 type LocketClient struct {
-	connector  *LocketConnector
-	userLogin  *bridgev2.UserLogin
-	api        *locket.Client
-	self       string
-	invalid    atomic.Bool
-	lifecycle  sync.Mutex
-	cancel     context.CancelFunc
-	done       chan struct{}
-	saveMu     sync.Mutex
+	connector *LocketConnector
+	userLogin *bridgev2.UserLogin
+	api       *locket.Client
+	self      string
+	invalid   atomic.Bool
+	lifecycle sync.Mutex
+	cancel    context.CancelFunc
+	done      chan struct{}
+	saveMu    sync.Mutex
+	// Held while a moment is being posted, so that a poll can't mistake it for
+	// one sent from the phone before its ID is known.
+	postMu     sync.Mutex
+	posted     map[string]bool
 	profilesMu sync.Mutex
 	profiles   map[string]cachedProfile
 }
@@ -35,7 +39,7 @@ var (
 )
 
 func newClient(connector *LocketConnector, login *bridgev2.UserLogin, s locket.Session) *LocketClient {
-	lc := &LocketClient{connector: connector, userLogin: login, self: s.UID, api: locket.NewClient(s), profiles: map[string]cachedProfile{}}
+	lc := &LocketClient{connector: connector, userLogin: login, self: s.UID, api: locket.NewClient(s), posted: map[string]bool{}, profiles: map[string]cachedProfile{}}
 	lc.api.OnRefresh = func(ctx context.Context, s locket.Session) error {
 		lc.saveMu.Lock()
 		defer lc.saveMu.Unlock()
@@ -95,6 +99,7 @@ func (lc *LocketClient) run(ctx context.Context) {
 			login.BridgeState.Send(status.BridgeState{StateEvent: status.StateTransientDisconnect, Error: "locket-sync-failed"})
 		} else {
 			lc.invalid.Store(false)
+			lc.syncReactions(ctx)
 			login.BridgeState.Send(status.BridgeState{StateEvent: status.StateConnected})
 			if !started {
 				started = true
@@ -139,6 +144,11 @@ func (lc *LocketClient) IsThisUser(ctx context.Context, id networkid.UserID) boo
 
 func (lc *LocketClient) key(id networkid.PortalID) networkid.PortalKey {
 	return networkid.PortalKey{ID: id, Receiver: lc.userLogin.ID}
+}
+
+// validPeer rejects IDs that can't be a friend's DM room.
+func (lc *LocketClient) validPeer(uid string) bool {
+	return locket.ValidID(uid) && uid != lc.self && uid != string(FeedPortalID) && uid != string(BroadcastPortalID)
 }
 
 func (lc *LocketClient) sender(uid string) bridgev2.EventSender {

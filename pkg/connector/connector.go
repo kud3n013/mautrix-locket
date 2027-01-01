@@ -10,9 +10,11 @@ import (
 	"maunium.net/go/mautrix/bridgev2"
 	"maunium.net/go/mautrix/bridgev2/database"
 	"maunium.net/go/mautrix/bridgev2/networkid"
+	"maunium.net/go/mautrix/id"
 )
 
 const (
+	BroadcastPortalID       networkid.PortalID = "broadcast"
 	FeedPortalID            networkid.PortalID = "feed"
 	LoginFlowIDEmail        string             = "email"
 	LoginFlowIDRefreshToken string             = "refresh_token"
@@ -20,11 +22,19 @@ const (
 
 type Config struct {
 	PollIntervalSeconds int    `yaml:"poll_interval_seconds"`
+	InboundMomentsMode  string `yaml:"inbound_moments_mode"`
 	FFmpegPath          string `yaml:"ffmpeg_path"`
 }
 
+const (
+	InboundModeDM   = "dm"
+	InboundModeFeed = "feed"
+)
+
 const ExampleConfig = `# Polling interval in seconds. Values below 30 use 45 seconds.
 poll_interval_seconds: 45
+# Where friends' moments appear: "dm" (each friend's direct chat) or "feed" (one shared room).
+inbound_moments_mode: dm
 # Path to ffmpeg binary for HEVC video moment transcoding (under 6 MB).
 ffmpeg_path: ffmpeg`
 
@@ -39,6 +49,12 @@ type UserLoginMetadata struct {
 type MessageMetadata struct {
 	MomentUID string `json:"moment_uid,omitempty"`
 	AuthorUID string `json:"author_uid,omitempty"`
+	Caption   string `json:"caption,omitempty"`
+
+	// Only used for the account's own moments that went to all friends.
+	IsBroadcast            bool                      `json:"is_broadcast,omitempty"`
+	ReactionSummaryEventID id.EventID                `json:"reaction_summary_event_id,omitempty"`
+	Reactions              map[string]map[string]int `json:"reactions,omitempty"` // user UID -> emoji -> count
 }
 
 type LocketConnector struct {
@@ -46,7 +62,7 @@ type LocketConnector struct {
 	Config Config
 }
 
-var _ bridgev2.NetworkConnector = (*LocketConnector)(nil)
+var _ bridgev2.ConfigValidatingNetwork = (*LocketConnector)(nil)
 
 func (lc *LocketConnector) Init(bridge *bridgev2.Bridge) {
 	lc.br = bridge
@@ -54,6 +70,14 @@ func (lc *LocketConnector) Init(bridge *bridgev2.Bridge) {
 
 func (lc *LocketConnector) Start(ctx context.Context) error {
 	return nil
+}
+
+func (lc *LocketConnector) ValidateConfig() error {
+	switch lc.Config.InboundMomentsMode {
+	case "", InboundModeDM, InboundModeFeed:
+		return nil
+	}
+	return errors.New(`network.inbound_moments_mode must be "dm" or "feed"`)
 }
 
 func (lc *LocketConnector) GetName() bridgev2.BridgeName {
@@ -68,7 +92,7 @@ func (lc *LocketConnector) GetName() bridgev2.BridgeName {
 }
 
 func (lc *LocketConnector) GetBridgeInfoVersion() (info, capabilities int) {
-	return 1, 1
+	return 1, 2
 }
 
 func (lc *LocketConnector) GetCapabilities() *bridgev2.NetworkGeneralCapabilities {
@@ -78,6 +102,7 @@ func (lc *LocketConnector) GetCapabilities() *bridgev2.NetworkGeneralCapabilitie
 func (lc *LocketConnector) GetConfig() (example string, data any, upgrader configupgrade.Upgrader) {
 	return ExampleConfig, &lc.Config, configupgrade.SimpleUpgrader(func(helper configupgrade.Helper) {
 		helper.Copy(configupgrade.Int, "poll_interval_seconds")
+		helper.Copy(configupgrade.Str, "inbound_moments_mode")
 		helper.Copy(configupgrade.Str, "ffmpeg_path")
 	})
 }

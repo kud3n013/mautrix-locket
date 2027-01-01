@@ -15,13 +15,20 @@ import (
 )
 
 func (lc *LocketClient) GetChatInfo(ctx context.Context, portal *bridgev2.Portal) (*bridgev2.ChatInfo, error) {
-	if portal.ID == FeedPortalID {
+	switch portal.ID {
+	case BroadcastPortalID:
+		name, kind := "Locket Broadcast", database.RoomTypeDefault
+		topic := "Photos and videos sent here go to all your Locket friends. Their reactions appear as one reply per post."
+		return &bridgev2.ChatInfo{Name: &name, Type: &kind, Topic: &topic, Members: &bridgev2.ChatMemberList{IsFull: true, MemberMap: bridgev2.ChatMemberMap{
+			networkid.UserID(lc.self): {EventSender: lc.sender(lc.self)},
+		}}}, nil
+	case FeedPortalID:
 		name, kind := "Locket Feed", database.RoomTypeDefault
 		topic := "Send a photo or video to all Locket friends. Text replies to moments are private DMs to their authors."
 		return &bridgev2.ChatInfo{Name: &name, Type: &kind, Topic: &topic}, nil
 	}
 	peer := string(portal.ID)
-	if !locket.ValidID(peer) || peer == lc.self {
+	if !lc.validPeer(peer) {
 		return nil, errors.New("invalid DM peer")
 	}
 	kind := database.RoomTypeDM
@@ -88,7 +95,7 @@ func (lc *LocketClient) ResolveIdentifier(ctx context.Context, identifier string
 	if err != nil {
 		return nil, err
 	}
-	if p.UID == lc.self || p.UID == string(FeedPortalID) {
+	if !lc.validPeer(p.UID) {
 		return nil, errors.New("cannot start DM with this user")
 	}
 	uid := networkid.UserID(p.UID)

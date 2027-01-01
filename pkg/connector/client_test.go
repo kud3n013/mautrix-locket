@@ -69,9 +69,31 @@ func TestRouting(t *testing.T) {
 			t.Error("wrong attribution", tc)
 		}
 	}
+	lc.connector.Config.InboundMomentsMode = InboundModeDM
+	for _, tc := range []struct {
+		m    locket.Moment
+		feed bool
+		want networkid.PortalID
+	}{
+		{locket.Moment{AuthorUID: "alice"}, false, "alice"},
+		{locket.Moment{AuthorUID: "alice"}, true, FeedPortalID},
+		{locket.Moment{AuthorUID: "me"}, false, BroadcastPortalID},
+		{locket.Moment{AuthorUID: "me"}, true, BroadcastPortalID},
+		{locket.Moment{AuthorUID: "me", Recipients: []string{"alice"}}, false, "alice"},
+		{locket.Moment{AuthorUID: "me", Recipients: []string{"alice", "bob"}}, false, BroadcastPortalID},
+		{locket.Moment{AuthorUID: "broadcast"}, false, ""},
+	} {
+		lc.connector.Config.InboundMomentsMode = InboundModeDM
+		if tc.feed {
+			lc.connector.Config.InboundMomentsMode = InboundModeFeed
+		}
+		if got, ok := lc.momentPortal(tc.m); got != tc.want || ok != (tc.want != "") {
+			t.Errorf("%+v went to %q", tc, got)
+		}
+	}
 	portal := &bridgev2.Portal{Portal: &database.Portal{PortalKey: lc.key(FeedPortalID)}}
 	target := &database.Message{ID: "post", Room: portal.PortalKey, Metadata: &MessageMetadata{MomentUID: "post", AuthorUID: "alice"}}
-	if _, err := lc.momentTarget(portal, target); err != nil {
+	if meta, err := lc.target(portal, target); err != nil || meta == nil {
 		t.Fatal(err)
 	}
 	del := &bridgev2.MatrixMessageRemove{TargetMessage: target}
@@ -79,15 +101,28 @@ func TestRouting(t *testing.T) {
 	if err := lc.HandleMatrixMessageRemove(t.Context(), del); err == nil {
 		t.Fatal("allowed deleting another author's moment")
 	}
-	target.Room.Receiver = "other"
-	if _, err := lc.momentTarget(portal, target); err == nil {
-		t.Fatal("accepted another login's moment")
-	}
 	msg := &bridgev2.MatrixMessage{ReplyTo: target}
 	msg.Portal = portal
 	msg.Content = &event.MessageEventContent{MsgType: event.MsgImage}
 	if _, err := lc.HandleMatrixMessage(t.Context(), msg); err == nil {
 		t.Fatal("broadcast a reply")
+	}
+	msg.Portal = &bridgev2.Portal{Portal: &database.Portal{PortalKey: lc.key(BroadcastPortalID)}}
+	msg.Content = &event.MessageEventContent{MsgType: event.MsgText, Body: "text"}
+	if _, err := lc.HandleMatrixMessage(t.Context(), msg); err == nil {
+		t.Fatal("accepted text in the broadcast room")
+	}
+	target.Room.Receiver = "other"
+	if _, err := lc.target(portal, target); err == nil {
+		t.Fatal("accepted another login's moment")
+	}
+}
+
+func TestValidateConfig(t *testing.T) {
+	for mode, ok := range map[string]bool{"": true, "dm": true, "feed": true, "Feed": false} {
+		if err := (&LocketConnector{Config: Config{InboundMomentsMode: mode}}).ValidateConfig(); (err == nil) != ok {
+			t.Errorf("mode %q: %v", mode, err)
+		}
 	}
 }
 

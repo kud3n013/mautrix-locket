@@ -10,6 +10,7 @@ import (
 	"net/http/httptest"
 	"net/url"
 	"regexp"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -201,7 +202,7 @@ func TestRejectionIsRedacted(t *testing.T) {
 	c := testClient(t, func(w http.ResponseWriter, r *http.Request) { http.Error(w, "App Check invalid secret", 403) })
 	_, err := c.SendChatMessage(t.Context(), "peer", "hi", "")
 	var he *HTTPError
-	if !errors.As(err, &he) || he.Status != 403 || !strings.Contains(err.Error(), "App Check") || strings.Contains(err.Error(), "secret") {
+	if !errors.As(err, &he) || he.Status != 403 || he.Body != "App Check invalid secret\n" || !strings.Contains(err.Error(), "App Check") || strings.Contains(err.Error(), "secret") {
 		t.Fatal("rejection handling")
 	}
 	for _, bad := range []string{"http://" + storageHost, "https://" + storageHost + "@localhost", "https://" + storageHost + ":8999", "https://localhost"} {
@@ -260,5 +261,70 @@ func TestNotModifiedPreservesBoundary(t *testing.T) {
 		if err != nil || b.SyncToken != "keep" || b.LastFetch <= 42 || len(b.Moments) != 0 {
 			t.Fatal("empty poll", err)
 		}
+	}
+}
+
+func TestReactions(t *testing.T) {
+	var calls []string
+	lookups := 0
+	c := testClient(t, func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case strings.HasSuffix(r.URL.Path, "/documents/moments/post/reactions"):
+			doc := `{"name":"x","fields":{"user":{"stringValue":%q},"string":{"stringValue":%q},"created_at":{"timestampValue":"2027-01-01T00:00:00Z"}}}`
+			if r.URL.Query().Get("pageToken") == "" {
+				fmt.Fprintf(w, `{"nextPageToken":"more","documents":[`+doc+`,`+doc+`]}`, "alice", "❤️", "bob", "🔥")
+			} else {
+				fmt.Fprintf(w, `{"documents":[`+doc+`,`+doc+`]}`, "alice", "❤️❤️🫶🏽", "", "🔥")
+			}
+		case strings.HasSuffix(r.URL.Path, "/users/me/conversations"):
+			lookups++
+			fmt.Fprint(w, `{"documents":[{"name":"projects/x/databases/(default)/documents/users/me/conversations/abc","fields":{"members":{"arrayValue":{"values":[{"stringValue":"peer"},{"stringValue":"me"}]}}}}]}`)
+		default:
+			var v struct{ Data object }
+			if json.NewDecoder(r.Body).Decode(&v) != nil {
+				t.Error("bad body")
+			}
+			calls = append(calls, fmt.Sprint(r.URL.Path, v.Data["conversation_id"], v.Data["message_id"], v.Data["emoji"]))
+			fmt.Fprint(w, `{"result":{"status":200}}`)
+		}
+	})
+	ctx := t.Context()
+	got, err := c.GetMomentReactions(ctx, "post")
+	want := []MomentReaction{{"post", "alice", "❤️", 3}, {"post", "bob", "🔥", 1}, {"post", "alice", "🫶🏽", 1}}
+	if err != nil || !slices.Equal(got, want) {
+		t.Fatal("reactions", got, err)
+	}
+	names, err := c.MomentReactionFields(ctx, "post")
+	if err != nil || !slices.Equal(names, []string{"created_at", "string", "user"}) {
+		t.Fatal("fields", names, err)
+	}
+	if err = c.SendChatReaction(ctx, "peer", "dm", "🔥🥰"); err != nil {
+		t.Fatal(err)
+	}
+	if err = c.RemoveChatReaction(ctx, "peer", "dm", "🔥"); err != nil {
+		t.Fatal(err)
+	}
+	if err = c.SendChatReaction(ctx, "stranger", "dm", "🔥"); err == nil {
+		t.Fatal("reacted without a conversation")
+	}
+	if !slices.Equal(calls, []string{"/sendChatMessageReactionabcdm🔥🥰", "/removeChatMessageReactionabcdm<nil>"}) || lookups != 2 {
+		t.Fatal("wrong calls", calls, lookups)
+	}
+}
+
+func TestFeedRecipients(t *testing.T) {
+	c := testClient(t, func(w http.ResponseWriter, r *http.Request) {
+		fmt.Fprint(w, `{"result":{"data":[
+			{"canonical_uid":"one","user":"me","recipients":["peer"]},
+			{"canonical_uid":"all","user":"me","recipients":["peer"],"sent_to_all":true},
+			{"canonical_uid":"odd","user":"me","recipients":{"peer":true}}]}}`)
+	})
+	b, err := c.GetLatestMoments(t.Context(), "", 0)
+	if err != nil || len(b.Moments) != 3 || len(b.Moments[0].Recipients) != 1 || b.Moments[1].Recipients != nil || b.Moments[2].Recipients != nil {
+		t.Fatal("recipients", b, err)
+	}
+	names, err := c.FeedFields(t.Context())
+	if err != nil || !slices.Equal(names, []string{"canonical_uid", "recipients", "sent_to_all", "user"}) {
+		t.Fatal("fields", names, err)
 	}
 }

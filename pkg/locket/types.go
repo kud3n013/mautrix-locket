@@ -24,6 +24,16 @@ type Moment struct {
 	VideoURL     string    `json:"video_url,omitempty"`
 	Caption      string    `json:"caption,omitempty"`
 	CreatedAt    time.Time `json:"date"`
+	// Recipients is only set when the feed says the moment went to selected friends.
+	Recipients []string `json:"-"`
+}
+
+// MomentReaction is one friend's total for one emoji on a moment.
+type MomentReaction struct {
+	MomentUID string
+	UserUID   string
+	Emoji     string
+	Count     int // >= 1, since Locket supports repeated taps
 }
 
 type ChatMessage struct {
