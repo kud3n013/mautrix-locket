@@ -99,7 +99,7 @@ func (lc *LocketConnector) GetCapabilities() *bridgev2.NetworkGeneralCapabilitie
 	return &bridgev2.NetworkGeneralCapabilities{
 		// Locket sends no profile change events. GetUserInfo caches, so this is cheap.
 		AggressiveUpdateInfo: true,
-		Provisioning:         bridgev2.ProvisioningCapabilities{ResolveIdentifier: bridgev2.ResolveIdentifierCapabilities{CreateDM: true, LookupUsername: true}},
+		Provisioning:         bridgev2.ProvisioningCapabilities{ResolveIdentifier: bridgev2.ResolveIdentifierCapabilities{CreateDM: true, LookupUsername: true, ContactList: true}},
 	}
 }
 

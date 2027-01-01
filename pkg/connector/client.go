@@ -111,6 +111,7 @@ func (lc *LocketClient) run(ctx context.Context) {
 			login.BridgeState.Send(status.BridgeState{StateEvent: status.StateConnected})
 			if !started {
 				started = true
+				wg.Go(func() { lc.syncFriendGhostsLoop(ctx) })
 				wg.Go(func() {
 					report := func(err error) { login.Log.Warn().Err(err).Msg("Locket chat interrupted") }
 					for ctx.Err() == nil {
